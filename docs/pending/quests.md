@@ -678,3 +678,57 @@ and `tests/QuestsSources.spec.luau`, plus the framework and Leaderboards files l
   once, nothing for the first state or for a reset moving a quest to waiting.
 - **`tests/FakeState.luau` removed:** nothing used it (Quests specs use `QuestsClientKit`, Goals `GoalsClientEnv`);
   it could not load under Lune (Charm). Stale mentions of it in earlier notes above are history.
+
+### perf2
+
+Applied on `feature/v1.8-quests-perf2`: `Quests/server/init.luau`, `Quests/client/State.luau` (+ spec),
+`Goals/server/init.luau`, `tests/QuestsProgress.spec.luau`, `tests/QuestsQuickStart.spec.luau`, the new
+`tests/GoalsDirty.spec.luau`, and one fixture line in `tests/QuestsClientApi.spec.luau` (the new wire shape).
+No framework file. `replicateSeconds` stays `1` (the config defaults are unchanged).
+
+- **`progress` is O(1) per call:** a counter amount goes to a per-key accumulator while no objective on
+  that key can reach its target (the smallest amount left among the key's live objectives); the
+  amounts are spread over the objectives before anything reads pending progress (a live read, a tx, a
+  rebuild, a period change). A call that reaches a target takes the exact per-objective path (clamped,
+  completion flagged and folded on the next tick, as before).
+- **Wire shape (contract change):** `extra.progIds = { questId }` (sorted; sent only when the set of
+  tracked quests changes) and `extra.prog = "v,v;v"` (per quest of `progIds`, in order, its live values
+  joined by `,`, the quests by `;`). A string is copied and diffed as one value, where a table per quest
+  cost the framework a copy and a walk per send. Nothing is sent when nothing moved. Flag off:
+  `progIds = {}`, `prog = ""`. The client's `State.prog(state)` decodes the pair to `{ [questId]: { number } }`.
+- **`Progressed(player, questIds: { string })` (contract change):** one fire per send (at most once per
+  player per `replicateSeconds`) with the ids whose live values moved; read values with `Quests.state`.
+- **Goals:** a signal marks a player only when it can change one of the player's not-done goals
+  (`Completed`/`Claimed`: a goal on that quest; `Progressed`: an objective goal on a moved quest;
+  `CurrencyChanged`: the new balance reaches an open currency goal's `atLeast`; the others: a goal on
+  their source). Past the chain every signal still marks the player (the `setNext` provider). Kept per
+  player and forgotten after every Goals write.
+- **F1's framework change (`ctx.replicate.set` reusing frozen subtrees) is no longer needed by Quests**
+  (`prog` is a string; `progIds` is set only when it changes). It still stands on its own merits.
+- **Stale text elsewhere in this file** (apply at merge), in "Quests (v1.8.0)":
+  - signals: replace `Progressed(player, questId, values)` (coalesced) with
+    `Progressed(player, questIds)` (once per live-values send);
+  - Replicated `extra`: replace `board`, `prog` (per player) with `board`, `progIds` and `prog` (per player).
+
+  The F1 bench numbers above are superseded by the table below.
+
+**Bench (`tools/bench 5 KITS-ALL KITS-QUESTS`, the other round running): budget not met.** Default config:
+KITS-ALL 0.902 / 0.906, KITS-QUESTS 1.423 / 1.429 (was 2.393 at the start of perf2; ratio 2.66 -> 1.58).
+Measured, not committed, with the bench's config changed:
+
+| config | KITS-ALL | KITS-QUESTS |
+|---|---:|---:|
+| `replicateSeconds` 2 | 0.922 | 1.289 |
+| `replicateSeconds` 3 | 0.881 / 0.872 | 1.232 / 1.233 |
+| `replicateSeconds` 5 | 0.903 | 1.198 |
+| `replicateSeconds` 3, `foldSeconds` 60 | 0.881 | 1.203 |
+| `replicateSeconds` 5, `foldSeconds` 120 | 0.876 | 1.139 |
+| Quests + Goals present, no `progress` calls | 0.899 | 0.995 |
+
+The floor (profile, ms per bench tick, default config): Quests and Goals merely being present ~0.10
+(the framework's per-flush snapshot and diff of two more modules' `extra` for every player Economy
+dirties each tick, Goals' `CurrencyChanged` handler, GC); folds 0.09 (1.7 fold txs per tick, ~52 µs
+each, ~40 µs of it the framework's section copy, share and freeze); `progress` 0.05 (50 calls, ~0.4 µs
+of each the api wrapper); live-value sends ~7 µs each (build 3.5, set 0.8, Progressed 0.5, flush and
+diff ~2.5) = ~0.35-0.4 at 50 sends per tick. So 1.128 ms (KITS-ALL + ~0.23) is out of reach for this
+worst case within the kit: presence + folds + progress alone are ~0.24.

@@ -28,7 +28,7 @@ end
 
 local fs
 local function boot(board)
-	fs = Kit.new({ board = board or newBoard(), prog = { d1 = { 1 } }, questOdds = {} })
+	fs = Kit.new({ board = board or newBoard(), progIds = { "d1" }, prog = "1", questOdds = {} })
 	fs:start({ config = { Quests = config } })
 	return StudWork.use(F.Quests)
 end

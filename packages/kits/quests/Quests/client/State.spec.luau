@@ -28,10 +28,27 @@ local cfg = {
 	},
 }
 
+-- extra.progIds / extra.prog as the server sends them: sorted ids, "values;values"
+local function wire(map)
+	local ids = {}
+	for id in map or {} do
+		table.insert(ids, id)
+	end
+	table.sort(ids)
+	local parts = {}
+	for i, id in ids do
+		parts[i] = table.concat(map[id], ",")
+	end
+	return ids, table.concat(parts, ";")
+end
+
 local function stateWith(board, prog, odds)
+	local ids, text = wire(prog)
 	return {
 		loaded = true,
-		modules = { Quests = { extra = { board = board, prog = prog or {}, questOdds = odds or {} } } },
+		modules = {
+			Quests = { extra = { board = board, progIds = ids, prog = text, questOdds = odds or {} } },
+		},
 	}
 end
 
@@ -151,6 +168,24 @@ describe("Quests client State: views", function()
 			expect(State.odds(s)).toEqual({})
 		end
 		expect(State.views(stateWith(board()), nil)).toEqual({})
+	end)
+
+	it("decodes extra.progIds + extra.prog; a malformed pair reads as far as it can be placed", function()
+		local function progOf(ids, text)
+			return State.prog({
+				loaded = true,
+				modules = { Quests = { extra = { progIds = ids, prog = text } } },
+			})
+		end
+		expect(progOf({ "a", "b" }, "1,2;3")).toEqual({ a = { 1, 2 }, b = { 3 } })
+		expect(progOf({ "a" }, "1e+15")).toEqual({ a = { 1e15 } })
+		expect(progOf({}, "")).toEqual({}) -- the flag-off value
+		expect(progOf(nil, "1")).toEqual({}) -- not sent yet
+		expect(progOf({ "a" }, { 1 })).toEqual({})
+		expect(progOf({ "a", 7, "c" }, "4;5;6")).toEqual({ a = { 4 } })
+		expect(progOf({ "a", "b" }, "4")).toEqual({ a = { 4 } })
+		expect(progOf({ "a" }, "4,x")).toEqual({ a = { 4, 0 } })
+		expect(progOf({ "a" }, "1,2,3,4,5")).toEqual({ a = { 1, 2, 3, 4 } })
 	end)
 
 	it("an unknown list status reads as locked", function()

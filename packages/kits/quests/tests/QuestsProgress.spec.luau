@@ -10,6 +10,7 @@ local StudWork = require(ReplicatedStorage:WaitForChild("Framework"))
 local K = require("packages/kits/quests/tests/QuestsKit.luau")
 local F = K.F
 local Quests = K.Quests
+local State = require(ReplicatedStorage.Modules.Quests.client.State) -- decodes extra.prog
 
 -- counts the framework transactions (ctx.tx and ctx.data.update both run through runTx)
 local function countTx(h)
@@ -132,8 +133,10 @@ describe("Quests progress batching", function()
 			q.signals.Completed:Connect(function(_, id)
 				table.insert(completed, id)
 			end)
-			q.signals.Progressed:Connect(function(_, id, values)
-				table.insert(progressed, id .. "=" .. table.concat(values, ","))
+			q.signals.Progressed:Connect(function(player, ids) -- once per send: the ids that moved
+				for _, id in ids do
+					table.insert(progressed, id .. "=" .. table.concat(q.state(player, id).values, ","))
+				end
 			end)
 			for _ = 1, 4 do
 				q.progress(p, "jump", 1)
@@ -216,8 +219,8 @@ describe("Quests progress batching", function()
 		local p2 = h:addPlayer({ userId = 2 })
 		local sent = { [p1] = {}, [p2] = {} }
 		local tick = 0
-		q.signals.Progressed:Connect(function(player, id)
-			if id == "far" then
+		q.signals.Progressed:Connect(function(player, ids)
+			if table.find(ids, "far") then
 				table.insert(sent[player], tick)
 			end
 		end)
@@ -240,26 +243,87 @@ describe("Quests progress batching", function()
 			end
 		end
 		-- the replicated values still include every increment
-		expect(h:state(p1).modules.Quests.extra.prog.far[1] >= 11).toBe(true)
+		expect(State.prog(h:state(p1)).far[1] >= 11).toBe(true)
 	end)
 
 	it(
-		"extra.prog: a quest that didn't move keeps its table on the wire (only changed arrays are new)",
+		"extra.prog is one string per send; extra.progIds keeps its wire copy while the set is unchanged",
 		function()
 			local c = cfg()
 			c.quests.far = F.quest("oneTime", { F.counter("far", 1000) })
-			c.quests.near = F.quest("oneTime", { F.counter("near", 1000) })
+			c.quests.near = F.quest("oneTime", { F.counter("near", 1000), F.counter("far", 1000) })
 			local h, p, q = K.boot({ quests = c })
+			local sends = 0
+			q.signals.Progressed:Connect(function()
+				sends += 1
+			end)
 			q.progress(p, "far", 1)
 			q.progress(p, "near", 1)
 			h:tick(1)
-			local first = h:state(p).modules.Quests.extra.prog
+			local first = h:state(p).modules.Quests.extra
+			local firstIds, firstText = first.progIds, first.prog
 			q.progress(p, "far", 1)
 			h:tick(1)
-			local second = h:state(p).modules.Quests.extra.prog
-			expect(second.far).toEqual({ 2 })
-			expect(second.far).Not.toBe(first.far)
-			expect(second.near).toBe(first.near) -- the same copy: charm-sync's diff skips it
+			local second = h:state(p).modules.Quests.extra
+			expect(second.progIds).toBe(firstIds) -- the same copy: charm-sync's diff skips it
+			expect(type(second.prog)).toBe("string")
+			expect(second.prog).Not.toBe(firstText)
+			local i = table.find(second.progIds, "near")
+			expect(string.split(second.prog, ";")[i]).toBe("1,2")
+			expect(State.prog(h:state(p)).far).toEqual({ 2 })
+			expect(State.prog(h:state(p)).near).toEqual({ 1, 2 })
+			expect(sends).toBe(2)
+			h:tick(1) -- nothing moved: nothing new is sent
+			expect(sends).toBe(2)
+			expect(h:state(p).modules.Quests.extra.prog).toBe(second.prog)
 		end
 	)
+
+	it("several quests on one key: each is clamped at its own target, the first completes on time", function()
+		local c = cfg()
+		c.quests.short = F.quest("oneTime", { F.counter("dig", 3) })
+		c.quests.long = F.quest("oneTime", { F.counter("dig", 10) })
+		local h, p, q = K.boot({ quests = c })
+		local completed, progressed = {}, {}
+		q.signals.Completed:Connect(function(_, id)
+			table.insert(completed, id)
+		end)
+		q.signals.Progressed:Connect(function(player, ids)
+			for _, id in ids do
+				table.insert(progressed, id .. "=" .. table.concat(q.state(player, id).values, ","))
+			end
+		end)
+		q.progress(p, "dig", 1)
+		q.progress(p, "dig", 1)
+		expect(q.state(p, "short").values).toEqual({ 2 }) -- a read in between sees every increment
+		q.progress(p, "dig", 4)
+		expect(q.state(p, "short").values).toEqual({ 3 })
+		expect(q.state(p, "short").status).toBe("complete")
+		expect(q.state(p, "long").values).toEqual({ 6 })
+		h:tick(1)
+		expect(completed).toEqual({ "short" })
+		table.sort(progressed)
+		expect(progressed).toEqual({ "long=6", "short=3" }) -- once each, after the fold
+		for _ = 1, 3 do
+			q.progress(p, "dig", 1)
+		end
+		h:tick(1)
+		expect(State.prog(h:state(p)).long).toEqual({ 9 })
+		expect(q.progress(p, "dig", 5)).toBe(true)
+		expect(q.state(p, "long").values).toEqual({ 10 })
+		h:tick(1)
+		expect(completed).toEqual({ "short", "long" })
+		expect(q.progress(p, "dig", 1)).toBe(false)
+		h:removePlayer(p) -- the final save has the folded values
+		expect(K.section(h, p).prog.long.n).toEqual({ 10 })
+	end)
+
+	it("an amount accumulated before midnight counts for the ended day's quest, not the new one", function()
+		local h, p, q = K.boot({ quests = cfg() })
+		expect(q.progress(p, "jump", 2)).toBe(true)
+		expect(q.progress(p, "jump", 1)).toBe(true)
+		h.clock += 86400 -- the clock jumps past midnight without a tick
+		expect(q.progress(p, "jump", 1)).toBe(false) -- d4 belongs to yesterday's set
+		expect(q.state(p, "d4").values).toEqual({ 3 })
+	end)
 end)
