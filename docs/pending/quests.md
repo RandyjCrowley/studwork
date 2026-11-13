@@ -422,3 +422,60 @@ run's KITS-ALL median".
 
 (Each builder appends a `### <builder>` subsection here: shared-file changes they found necessary,
 with the exact text.)
+
+### A foundation
+
+Applied on `feature/v1.8-quests-foundation` (regenerate or re-apply at merge):
+
+- **Project files (tool output only):** `tools/sync-projects` added the `Modules.Quests` /
+  `Modules.Goals` entries to every `*.project.json` under `examples/` and `templates/` (section 10,
+  Q1). On a conflict with the other kit, take either side and re-run the tool.
+- **`tools/lune/NewGame.spec.luau`:** `expect(#Modules.ORDER).toBe(17)` (section 10, Q2; add the
+  other kit's modules at merge).
+- **Bench hook (`tools/lune/bench/replication.luau`):** the block of section 9, verbatim, after the
+  `local ORDER` line. `QuestsVariant.boot` works as planned with one detail: the facade's
+  `StudWork.test` is frozen, but its `harness` is a forwarder that looks up the test kit's
+  `Public.harness` (a plain table, cached by path) at call time, so the variant wraps
+  `Harness.mapGame` and, right after the game is mapped, `Public.harness`; both are restored after
+  the one `bootKits(players, true)` call. `bootKits` and `ORDER`'s literal are unchanged.
+- **`tools/test-single-game`, `tools/test-games-repo` (outside the A row; needs the orchestrator's
+  OK):** both scaffolded a game-local module with `tools/make-module Quests`, which now collides with
+  the kit module `Quests` (`ReplicatedStorage.Modules.Quests` is the kit's; the game module's client
+  `require` fails typecheck: "Unknown require"), so both tools failed. The fixture is renamed
+  `Missions` (3 lines + the commit message in one, 2 lines in the other). Suggested follow-up (not
+  done): `tools/make-module` could refuse a name that a kit module already uses.
+
+Deviations from the design plan (the kit page wins):
+
+- `net.blink` arguments are tuples, as in the page's Actions table and every other kit:
+  `RerollQuest` `Data: (SlotKind, u8)` with `enum SlotKind = { daily, weekly }`, `PinQuest`
+  `Data: (QuestId, boolean)`; handlers get `(player, kind, slot)` / `(player, questId, on)` and
+  `h:action(p, Quests, "rerollQuest", "daily", 1)` works. The plan wrote them as `{ kind, slot }`.
+
+Notes for the builders (shapes in place; replace the hook bodies, keep the wiring):
+
+- Server stubs: `Quests/server/init.luau` and `Goals/server/init.luau` have a "Hooks" section
+  (`onLoaded`, `onRemoving`, `onShutdown`, `onTick`, `onFlagChanged`, `onEventStarted/Ended`,
+  `onDepSignal(module, signal, args)`, `onSourceChanged`, `onAck`; Goals: `markDirty`, `onAck`,
+  `reset`) already connected to the lifecycle, the 1 s tick, the flag, the framework event signals,
+  the dependency signals the config references, registered sources' `changed`, and the console.
+  `def` is real (`shared/Validate.defs`); `quests timeshift` already shifts the module clock
+  (`now()` in the Quests server part: use it, not `ctx.now()`, for periods). Quests already sets
+  `extra.questOdds` at start (luck-1 details of every roll reward's table). Goals' `setChain` /
+  `setNext` store and validate for real.
+- `Quests/shared/Validate.SOURCES` holds every built-in source's mode, needed modules and
+  required param; `Goals/shared/Validate.SOURCES` the four value sources.
+- Fixtures (`tests/Fixtures.luau`): config builders for every quest kind (`F.questsConfig()` has one
+  of each), `F.valueSource` / `F.rewardModule` probe modules (register through the real
+  extensions in init; the reward handler writes only its own section), `F.signal`, `F.harness`.
+  `tests/FakeState.luau`: a real Charm atom with `board/prog/odds/goal` setters and `fs:start()`,
+  which boots the client runtime with that state and records every action fired (`fs.fired`).
+- Goals' pill is `topCenter` order 3, the same slot and order as Mail's `Social.mailbox`; the
+  Studio 667x375 check covers it, but the Goals builder may want a different order.
+- `tools/new-game` / `adopt --init` list the two modules after the 15 (they sort last, Goals before
+  Quests) until `KitModules.ORDER` gains them (section 7). Goals validates `quest` checks in its
+  `start`, after every module's `init` (where Quests builds its `def` table), so either order boots.
+- The demo (`examples/quests-demo`) builds its world only where `CollectionService.AddTag` exists
+  (Studio, live); in Lune specs and the sim the game module logs one info line instead, so the sim
+  boot has no warning. Its client sends `ackGoal("openBoard")` when the `Quests` screen opens while
+  that is the current goal (`UI.screens:subscribe`).
