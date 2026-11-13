@@ -37,6 +37,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Check = require(script.Check)
 local Economy =
 	require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("Economy"):WaitForChild("module"))
+local TextFilter =
+	require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("TextFilter"):WaitForChild("module"))
 
 local Server = {}
 
@@ -658,7 +660,8 @@ function Server.new(): any
 		end
 		refusedAt[key] = now
 		audit({
-			action = AUDIT_ACTION[actionId] or "custom",
+			-- a registered action is audited under its own id (Moderation's "ban", ...)
+			action = AUDIT_ACTION[actionId] or (if actionDefs[actionId] ~= nil then actionId else "custom"),
 			by = staff.UserId,
 			byKind = "staff",
 			target = if isUserId(targetUserId) then targetUserId else nil,
@@ -1259,9 +1262,22 @@ function Server.new(): any
 		return true, nil
 	end
 
-	-- free text through the registered "public" filter; only the broadcast string goes on
+	-- TextFilter "public" (Addendum F): (true, broadcast string) or (false, reason)
+	local function textFilterPublic(author: any, raw: string): (boolean, string?)
+		local ok, r = ctx.deps[TextFilter].filter(author, raw, "public")
+		if ok == true and type(r) == "table" and type(r.public) == "string" then
+			return true, r.public
+		end
+		return false, if r == "rate_limited" then "rate_limited" else "failed"
+	end
+
+	-- free text through the registered "public" filter (an override), else TextFilter when it is
+	-- enabled (Addendum F); only the broadcast string goes on
 	local function filtered(staff: any, raw: string): (string?, string?)
 		local filter = textFilter
+		if filter == nil and ctx.isEnabled(TextFilter) then
+			filter = textFilterPublic
+		end
 		if filter == nil then
 			return nil, "no_filter"
 		end
@@ -1372,11 +1388,11 @@ function Server.new(): any
 			reply(player, false, "invalid")
 			return
 		end
+		-- (Addendum E) a refused staff request is audited (throttled per staff and action); a
+		-- registered action refused here never reaches its module, so Admin audits it too
 		local function refuse(reason: any)
 			reply(player, false, reason)
-			if builtins[def.id] == def then
-				auditRefused(player, def.id, targetUserId, reason)
-			end
+			auditRefused(player, def.id, targetUserId, reason)
 		end
 		-- (design §11) a built-in action counts the per-staff limits here (allow, once); a registered
 		-- action checks only the permission: its run calls the module API with by = staff, whose

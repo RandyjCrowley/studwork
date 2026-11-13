@@ -80,7 +80,7 @@ describe("moderation kit definitions", function()
 		for _, ref in { Admin, Moderation, Reports } do
 			expect(#(ref.dependsOn or {})).toBe(0)
 		end
-		expect(names(Admin.optional)).toEqual({ "Economy" })
+		expect(names(Admin.optional)).toEqual({ "Economy", "TextFilter" })
 		expect(names(Moderation.optional)).toEqual({ "Admin", "TextFilter" })
 		expect(names(Reports.optional)).toEqual({ "Admin", "Moderation", "TextFilter" })
 	end)

@@ -15,7 +15,8 @@
 	ServerConfig.Admin (server-only): users = { [userId] = role }, groups = { { groupId, roles = {
 	{ roleId?, minRank?, role } } } }.
 
-	optional: Economy (only the built-in grant action). Admin never names Moderation or Reports:
+	optional: Economy (only the built-in grant action), TextFilter (Addendum F: free panel text,
+	announcements, through TextFilter "public"). Admin never names Moderation or Reports:
 	they register their actions, tabs and the audit sink through Admin's extensions in init.
 ]]
 
@@ -23,6 +24,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StudWork = require(ReplicatedStorage:WaitForChild("Framework"))
 local Economy =
 	require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("Economy"):WaitForChild("module"))
+local TextFilter =
+	require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("TextFilter"):WaitForChild("module"))
 
 -- The arguments a panel action receives (every one a request from a client: `run` re-validates).
 export type ActionArgs = {
@@ -137,8 +140,8 @@ export type Extensions = {
 	onStaffMove: (fn: (staff: Player, target: Player, kind: "to" | "bring") -> ()) -> (),
 	registerAuditSink: (fn: (entry: AuditRecord) -> ()) -> (),
 	-- (added by the Admin builder) the "public" text filter Admin runs free panel text through
-	-- (announcements, an action's `freeText`). Admin depends only on Economy, so a module that has
-	-- TextFilter (Moderation) registers it; without one, free text is refused ("no_filter").
+	-- (announcements, an action's `freeText`). With TextFilter enabled Admin filters with it
+	-- (Addendum F); a registered filter overrides that. Neither: free text is refused ("no_filter").
 	-- fn returns (true, the broadcast string) or (false, reason).
 	registerTextFilter: (fn: (author: Player, text: string) -> (boolean, string?)) -> (),
 }
@@ -163,7 +166,7 @@ return StudWork.defineModule({
 	version = "1.0.0",
 	framework = "^1.7.0",
 	description = "Staff roles, permissions and the staff panel (moderation kit)",
-	optional = { Economy },
+	optional = { Economy, TextFilter },
 	config = {
 		schema = {
 			flag = "string?",

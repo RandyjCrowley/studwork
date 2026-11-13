@@ -6,7 +6,7 @@
 	  Panel.register(ext, deps)   ext = ctx.depsExt[Admin]; deps = { api, cfg, write, auditQuery,
 	                              findOnline, adminApi }
 
-	Actions (Admin checks the permission through allow before `run`; every run re-validates its
+	Actions (Admin checks the permission with can before `run`, design §11; every run re-validates its
 	arguments here and goes through the same Moderation API as server code, with by = the staff
 	member): ban, unban, kick, serverban, mute, unmute, warn, punish. A run answers
 	(ok, "Moderation.result.<status or reason>"), a strings key the panel shows.
@@ -199,7 +199,8 @@ function Panel.register(ext: any, deps: any)
 			local p = if type(page) == "number" and page >= 1 and page % 1 == 0 then page else 1
 			local rows = {}
 			local ok, entries = deps.auditQuery(
-				{ kind = "staff", by = staff, userId = staff.UserId, player = staff },
+				-- Admin's Fetch already counted this request (Admin.allow, design §11)
+				{ kind = "staff", by = staff, userId = staff.UserId, player = staff, counted = true },
 				{ limit = panel.auditMaxRows }
 			)
 			if ok then

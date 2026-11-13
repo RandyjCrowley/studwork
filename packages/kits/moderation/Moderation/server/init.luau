@@ -66,7 +66,9 @@ Server.RECORD_ACTIONS = table.freeze({
 local STATUSES = { ok = true, pending = true, failed = true, refused = true }
 local APPLIED = { done = true, sent = true, banned = true, pending = true }
 
-type Act = { kind: string, by: any, userId: number, player: any?, remote: boolean? }
+-- counted: Admin already counted this staff request through Admin.allow (its Fetch of the Audit
+-- tab, design §11): permit checks the permission only, so one click counts once
+type Act = { kind: string, by: any, userId: number, player: any?, remote: boolean?, counted: boolean? }
 
 function Server.new(opts: any?): any
 	local o = opts or {}
@@ -291,6 +293,10 @@ function Server.new(opts: any?): any
 		end
 		if act.remote then
 			return true, nil -- checked by the sending server (a punish delivered later)
+		end
+		if adminOn() and act.counted then
+			local ok, yes = pcall(ctx.deps[Admin].can, act.player, perm)
+			return ok and yes == true, if ok and yes == true then nil else "no_permission"
 		end
 		if adminOn() then
 			local ok, allowed, reason = pcall(ctx.deps[Admin].allow, act.player, perm)

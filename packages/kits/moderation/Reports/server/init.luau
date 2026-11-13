@@ -867,7 +867,7 @@ function Server.new(): any
 					id = "resolve",
 					permission = "reports.resolve",
 					labelKey = "Reports.action.resolve",
-					-- the resolution is args.preset; an optional note key rides in args.text
+					-- the resolution is args.preset; an optional note key rides in args.note
 					presets = {
 						"Reports.resolution.actioned",
 						"Reports.resolution.no_action",
@@ -880,9 +880,12 @@ function Server.new(): any
 						if resolution == nil then
 							return false, "invalid"
 						end
-						local note = if type(a.text) == "string"
-								and table.find(RESOLVE_NOTES, a.text) ~= nil
-							then a.text
+						-- Admin hands the picked note key as args.note (its row-action wire);
+						-- args.text is accepted too (a direct call)
+						local picked = if type(a.note) == "string" then a.note else a.text
+						local note = if type(picked) == "string"
+								and table.find(RESOLVE_NOTES, picked) ~= nil
+							then picked
 							else nil
 						return api.resolve(rowId, resolution, { by = staff, note = note })
 					end,
