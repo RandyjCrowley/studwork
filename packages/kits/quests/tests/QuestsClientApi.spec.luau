@@ -1,6 +1,6 @@
 --!nocheck
 --[[
-	Quests client part with a FakeState (Lune; no UI kit here, so no screen is built): the api reads
+	Quests client part with a plain-table fake state (QuestsClientKit; Lune; no UI kit here, so no screen is built): the api reads
 	the replicated board, onCompleted / onClaimed fire on transitions and never for the first state,
 	the actions fire the module's own Blink events, the part opens nothing and touches no input,
 	and a client without the UI kit starts cleanly.
