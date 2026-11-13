@@ -142,7 +142,6 @@ function Server.new(): any
 	local lastWeek: number? = nil
 	local nextPoll = 0
 	local primaryCurrency: string? = nil
-	local pollBuiltin: { string } = {} -- value sources whose module signal isn't reachable
 
 	--------------------------------------------------------------------------
 	-- Helpers
@@ -1084,11 +1083,6 @@ function Server.new(): any
 						readValues(player, name)
 					end
 				end
-				for _, name in pollBuiltin do
-					if m.srcIndex[name] ~= nil then
-						readValues(player, name)
-					end
-				end
 			end
 			if m.anyDirty and t - m.lastSend >= cfg.replicateSeconds then
 				sendProg(player)
@@ -1960,11 +1954,10 @@ function Server.new(): any
 						signal:Connect(function(...: any)
 							onDepSignal(moduleName, signalName, { ... })
 						end)
-					elseif table.find(pollBuiltin, VALUE_SOURCE_OF[moduleName]) == nil then
-						-- the module doesn't expose it through its api: poll its value source
-						table.insert(pollBuiltin, VALUE_SOURCE_OF[moduleName])
-						ctx.log.debug(
-							`{moduleName}.signals.{signalName} unavailable: polling '{VALUE_SOURCE_OF[moduleName]}'`
+					else
+						-- the page re-reads built-in sources only on their module's signal (no poll)
+						ctx.log.warn(
+							`{moduleName}.signals.{signalName} unavailable: '{VALUE_SOURCE_OF[moduleName]}' is read only on load and rebuild`
 						)
 					end
 				end

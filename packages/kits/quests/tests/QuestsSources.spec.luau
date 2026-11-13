@@ -137,12 +137,15 @@ describe("Quests built-in sources", function()
 	end)
 
 	it("leaderboardRank: done at rank <= target, re-read on BoardRefreshed", function()
-		local h, p, q = bootWith(
-			F.threshold("leaderboardRank", 1, { board = "best" }),
-			{ Leaderboards },
-			{ Leaderboards = { refreshSeconds = 10, writeSeconds = 5, boards = { best = {} } } },
-			{ services = { UserService = StudWork.test.fakes.userService() } }
-		)
+		local c = oneQuest(F.threshold("leaderboardRank", 1, { board = "best" }))
+		c.sourcePollSeconds = 60 -- outlasts the ticks below: only BoardRefreshed can re-read the rank
+		local h, p, q = K.boot({
+			quests = c,
+			modules = { Leaderboards },
+			items = F.items(),
+			config = { Leaderboards = { refreshSeconds = 10, writeSeconds = 5, boards = { best = {} } } },
+			services = { UserService = StudWork.test.fakes.userService() },
+		})
 		expect(values(q, p)).toEqual({ 0 }) -- not ranked = not done
 		h:use(Leaderboards).submit(p, "best", 10)
 		h:tick(40)
