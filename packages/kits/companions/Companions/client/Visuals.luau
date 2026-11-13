@@ -37,7 +37,8 @@ function Visuals.sanitize(root: Instance, rig: boolean?): boolean
 			continue
 		end
 		connected[part] = true
-		for _, neighbor in adjacency[part] or {} do
+		local neighbors: { Instance } = adjacency[part] or {}
+		for _, neighbor in neighbors do
 			if not connected[neighbor] then
 				table.insert(pending, neighbor)
 			end
