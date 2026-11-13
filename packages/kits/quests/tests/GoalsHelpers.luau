@@ -13,8 +13,8 @@
 	  G.txProbe() -> probe       a probe module whose api.inTx(player, goalId) calls Goals.complete
 	                             from INSIDE its own ctx.tx: returns (txOk, completeOk, reason)
 	  G.fakeQuests(states) -> part   a Quests server part for `servers`: state(p, id) reads
-	                             states[id] ({ status, values }), def(id) for every key of
-	                             states (one objective, target 3), signals Completed/Claimed/Progressed
+	                             states[id] ({ status, values, objective? }), def(id) for every key
+	                             of states (one objective, default counter target 3), signals Completed/Claimed/Progressed
 	                             (F.signal) in part.fired
 	  G.extraGoal(h, p) -> wire? the replicated extra.goal
 ]]
@@ -160,7 +160,8 @@ function G.fakeQuests(states)
 			if states[id] == nil then
 				return nil
 			end
-			return { id = id, kind = "oneTime", objectives = { { kind = "counter", key = "k", target = 3 } } }
+			local objective = states[id].objective or { kind = "counter", key = "k", target = 3 }
+			return { id = id, kind = "oneTime", objectives = { objective } }
 		end,
 		signals = signals,
 	}

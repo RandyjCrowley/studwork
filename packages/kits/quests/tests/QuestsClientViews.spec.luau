@@ -64,7 +64,9 @@ describe("Quests views: strings", function()
 	end)
 
 	it("the views use the keys the page lists for the board", function()
-		local all = table.concat({ code.Board, code.Row, code.Tracker, code.Button, code.init }, "\n")
+		-- State builds the "Resets in" / reward lines the Board shows
+		local state = stripComments(fs.readFile(DIR .. "State.luau"))
+		local all = table.concat({ code.Board, code.Row, code.Tracker, code.Button, code.init, state }, "\n")
 		for _, key in
 			{
 				"Quests.title",
@@ -79,6 +81,7 @@ describe("Quests views: strings", function()
 				"Quests.reroll",
 				"Quests.rerollsLeft",
 				"Quests.resetsIn",
+				"Quests.resetsInDays",
 				"Quests.pin",
 				"Quests.unpin",
 				"Quests.locked",

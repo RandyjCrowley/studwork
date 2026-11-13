@@ -333,7 +333,14 @@ function Server.new(): any
 				local def = quests.def(c.quest)
 				local obj = def and def.objectives and def.objectives[c.objective]
 				local value = st.values and st.values[c.objective]
-				return obj ~= nil and finite(value) and value >= (obj.target or 1)
+				if obj == nil or not finite(value) then
+					return false
+				end
+				local target = obj.target or 1
+				if obj.kind == "threshold" and obj.source == "leaderboardRank" then
+					return value >= 1 and value <= target -- lower is better; 0 = not ranked
+				end
+				return value >= target
 			end
 			if c.on == "claimed" then
 				return st.status == "claimed"
@@ -638,6 +645,14 @@ function Server.new(): any
 	local function onTick(_dt: number)
 		tickN += 1
 		if not isOn() then
+			-- the slot is dropped, so its players must not keep waiting in it (markNext refuses
+			-- a player whose nextAt is set): free them for when the flag comes back on
+			local dropped = wheel[tickN]
+			if dropped ~= nil then
+				for p in dropped do
+					nextAt[p] = nil
+				end
+			end
 			wheel[tickN] = nil
 			return
 		end

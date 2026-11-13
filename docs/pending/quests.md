@@ -818,3 +818,9 @@ specs in `tests/QuestsClient*`, `tests/QuestsUiFit.spec.luau`, `Goals/client/Res
 - **Page text applied** (perf2's Replication / signals / Goals replacements) and checked against
   `Quests/server/init.luau` (`progIds`, `prog`, `Progressed(player, questIds)`) and `Goals/server/init.luau`
   (`onProgressed`, `wantOf`). The "Framework change needed for the funnel warning" bullet in docs2 is now done.
+
+### fix3
+
+- Goals: after the flag goes off and on, the "what's next" provider runs again (the off branch of `onTick` clears `nextAt` for the dropped wheel slot). A Goals objective check on a `leaderboardRank` objective is now `1 <= rank <= target`.
+- Quests client: the "Resets in" line shows days from 24 h on (`Quests.resetsInDays` = "Resets in {days}d {hours}h", a new string key in `Quests/module.luau`; add it to the strings list in the kit page); item reward chips show the catalog name (`GameConfig.items` is a list of defs, the old lookup read it as a map); the Odds screen item ids come from `def.id`.
+- Not changed, by design: the claim toast sits at the framework Hud's `UI.ToastHost` position (`packages/framework/client/Hud`, `UDim2.new(0.5, 0, 0, 96)`), so it can overlap an open board; "Quick coins" in the Story tab is a repeatable (cap 3, 4 touches per claim) that starts its next cycle at 0/4 after a claim (the chain tab is the "Story" tab for every non-daily/weekly/event kind); the Quests button dot is already derived from the live state (`State.claimable`, which includes waiting rewards from a reset), and the later final-06 shot shows it gone.

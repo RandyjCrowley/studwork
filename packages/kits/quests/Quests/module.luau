@@ -188,6 +188,7 @@ local STRINGS: { [string]: string } = {
 	["Quests.reroll"] = "Reroll",
 	["Quests.rerollsLeft"] = "{n} free",
 	["Quests.resetsIn"] = "Resets in {time}",
+	["Quests.resetsInDays"] = "Resets in {days}d {hours}h",
 	["Quests.pin"] = "Track",
 	["Quests.unpin"] = "Untrack",
 	["Quests.locked"] = "Locked",

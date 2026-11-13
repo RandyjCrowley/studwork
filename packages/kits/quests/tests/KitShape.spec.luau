@@ -201,6 +201,7 @@ describe("quests kit strings", function()
 		end
 		expect(en("Quests.rerollsLeft", { n = 1 })).toBe("1 free")
 		expect(en("Quests.resetsIn", { time = "2:05" })).toBe("Resets in 2:05")
+		expect(en("Quests.resetsInDays", { days = 2, hours = 16 })).toBe("Resets in 2d 16h")
 		expect(en("Quests.progress", { value = 2, target = 5 })).toBe("2/5")
 		expect(en("Quests.toast.completed", { title = "X" })).toBe("Quest complete: X")
 		expect(en("Quests.toast.claimed", { title = "X" })).toBe("Reward claimed: X")
