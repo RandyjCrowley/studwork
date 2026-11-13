@@ -11,6 +11,7 @@ local F = require("packages/kits/quests/tests/Fixtures.luau")
 
 local Quests = F.Quests
 local Economy = require(Modules:WaitForChild("Economy"):WaitForChild("module"))
+local State = require(Modules:WaitForChild("Quests"):WaitForChild("client"):WaitForChild("State"))
 
 local function pageConfig()
 	return {
@@ -109,7 +110,7 @@ describe("Quests quick start", function()
 		h:tick(1)
 		local extra = h:state(p).modules.Quests.extra
 		expect(#extra.board.day.slots).toBe(3)
-		expect(extra.prog.openCrates).toEqual({ 2 })
+		expect(State.prog(h:state(p)).openCrates).toEqual({ 2 })
 		expect(extra.questOdds).toEqual({})
 	end)
 

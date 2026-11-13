@@ -1,12 +1,14 @@
 --!strict
 --[[
 	Quests client state readers (pure). They read this module's slice of the replicated state
-	(module-api.md §10: state.modules.Quests.extra = { board, prog, questOdds }) and the module's
+	(module-api.md §10: state.modules.Quests.extra = { board, progIds, prog, questOdds }) and the module's
 	config (titles, objectives and rewards are not replicated: the client has the config).
 
 	  State.loaded(state) -> boolean
 	  State.board(state) -> Board?                 the raw extra.board
-	  State.prog(state) -> { [questId]: { number } }  live objective values
+	  State.prog(state) -> { [questId]: { number } }  live objective values, decoded from
+	        extra.progIds = { questId } and extra.prog = "3;0,12;7" (per quest of progIds, in
+	        order, its values joined by "," and the quests by ";"); malformed or missing = {}
 	  State.odds(state) -> { [tableId]: OddsDetail }  extra.questOdds
 	  State.views(state, cfg, now?) -> { QuestView }  board order: daily slots, weekly slots, list
 	        (chains, oneTime, repeatable, event), waiting. Unknown quest ids are skipped. A slot
@@ -79,9 +81,33 @@ function State.board(state: any): any
 	return e.board
 end
 
+-- the most objectives a quest has (Validate's limit); more values than this are cut
+local MAX_OBJECTIVES = 4
+
 function State.prog(state: any): { [string]: { number } }
 	local e = extra(state)
-	return if type(e) == "table" and type(e.prog) == "table" then e.prog else {}
+	local out: { [string]: { number } } = {}
+	if type(e) ~= "table" or type(e.progIds) ~= "table" or type(e.prog) ~= "string" then
+		return out
+	end
+	local ids = e.progIds
+	local quests = string.split(e.prog, ";")
+	for i = 1, math.min(#ids, #quests) do
+		local id = ids[i]
+		if type(id) ~= "string" then
+			break -- the rest can't be placed
+		end
+		local list: { number } = {}
+		for j, text in string.split(quests[i], ",") do
+			if j > MAX_OBJECTIVES then
+				break
+			end
+			local v = tonumber(text)
+			list[j] = if v ~= nil and v == v then v else 0
+		end
+		out[id] = list
+	end
+	return out
 end
 
 function State.odds(state: any): { [string]: any }

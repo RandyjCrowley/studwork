@@ -331,10 +331,18 @@ function Server.new(): any
 			index = {}, -- counter key -> { entry }
 			ackIndex = {}, -- ack key -> { entry }
 			srcIndex = {}, -- source name -> { entry }
-			dirty = {}, -- [questId] = true: live values changed since the last send
-			anyDirty = false,
+			acc = {}, -- counter key -> amount not yet spread over the key's entries (see settle)
+			cap = {}, -- counter key -> the smallest amount left to a target among its live entries
+			accAny = false,
+			capDay = -1, -- the periods `cap` and `acc` were computed in
+			capWeek = -1,
+			anyDirty = false, -- live values may have changed since the last send
 			nextSend = -math.huge, -- the earliest module time of the next extra.prog send
-			progOut = {},
+			progIds = nil, -- the last extra.progIds (frozen; reused until the set changes)
+			progParts = nil, -- the last send's per-quest strings (which quests moved)
+			progText = nil, -- the last extra.prog
+			progLast = {}, -- the last send's values, flat (to tell which quests moved)
+			progNums = {}, -- scratch
 			progShape = true,
 			boardSig = nil,
 			stale = true,
@@ -342,7 +350,73 @@ function Server.new(): any
 		}
 	end
 
+	--[[
+		Counter progress is O(1) per `progress` call: while no live entry on a key can reach its
+		target (`cap[key]`, the smallest amount left among the key's live entries, marked
+		`e.inCap`), the amount only adds to `acc[key]`, and every `inCap` entry's live value is
+		its committed base + pend + acc[key]. `settle` spreads `acc` into `pend` before anything
+		reads `pend` (a live-value read, a tx, a rebuild, a period change); a call that reaches a
+		cap settles and takes the exact per-entry path (clamped, completion flagged).
+	]]
+	local function settle(m: any)
+		if not m.accAny then
+			return
+		end
+		m.accAny = false
+		local pend, cap = m.pend, m.cap
+		for key, a in m.acc do
+			for _, e in m.index[key] or {} do
+				if e.inCap then
+					local id = e.q.id
+					local p = pend[id]
+					if p == nil then
+						p = {}
+						pend[id] = p
+					end
+					p[e.oi] = (p[e.oi] or 0) + a
+					m.pendKey[id] = e.q.key
+				end
+			end
+			local c = cap[key]
+			if c ~= nil then
+				cap[key] = c - a -- every inCap entry moved by exactly a (< its amount left)
+			end
+		end
+		table.clear(m.acc)
+	end
+
+	-- settle, then forget every cap (pend or the index is about to change outside the fast path)
+	local function resetCaps(m: any)
+		settle(m)
+		table.clear(m.cap)
+	end
+
+	-- the cap of one counter key: marks each entry's inCap; math.huge when nothing can move
+	local function capOf(m: any, list: any): number
+		local cap = math.huge
+		local pend = m.pend
+		for _, e in list do
+			local q = e.q
+			e.inCap = false
+			if q.complete or (q.slotKind ~= nil and q.key < periodNow[q.slotKind]) then
+				continue
+			end
+			local p = pend[q.id]
+			local left = e.target - ((q.base[e.oi] or 0) + (if p ~= nil then p[e.oi] or 0 else 0))
+			if left > 0 then
+				e.inCap = true
+				if left < cap then
+					cap = left
+				end
+			end
+		end
+		return cap
+	end
+
 	local function live(m: any, q: any, oi: number): number
+		if m.accAny then
+			settle(m)
+		end
 		local v = m.vals[q.def.id]
 		if v ~= nil and v[oi] ~= nil then
 			return v[oi]
@@ -368,8 +442,7 @@ function Server.new(): any
 		return true
 	end
 
-	local function markDirty(m: any, questId: string)
-		m.dirty[questId] = true
+	local function markDirty(m: any)
 		m.anyDirty = true
 	end
 
@@ -391,6 +464,7 @@ function Server.new(): any
 		if m == nil or not ctx.data.isLoaded(player) then
 			return
 		end
+		settle(m) -- the accumulated amounts belong to the entries of the old index
 		local view = ctx.data.get(player)
 		local env = makeEnv(player)
 		local quests, index, ackIndex, srcIndex = {}, {}, {}, {}
@@ -408,10 +482,12 @@ function Server.new(): any
 			quests[def.id] = q
 			if not q.complete then
 				for oi, o in def.objectives do
-					local e = { q = q, oi = oi, o = o, target = Model.target(o) }
+					local e = { q = q, oi = oi, o = o, target = Model.target(o), inCap = false }
 					local map, key
 					if o.kind == "counter" then
 						map, key = index, o.key
+						q.counters = q.counters or {}
+						q.counters[oi] = e
 					elseif o.kind == "ack" then
 						map, key = ackIndex, o.key
 					else
@@ -427,6 +503,7 @@ function Server.new(): any
 			end
 		end
 		m.quests, m.index, m.ackIndex, m.srcIndex = quests, index, ackIndex, srcIndex
+		table.clear(m.cap)
 		m.stale = false
 		m.progShape = true
 		-- pending of quests that are no longer tracked (or complete) is dropped
@@ -444,16 +521,7 @@ function Server.new(): any
 			end
 		end
 		m.hasPending = next(m.pend) ~= nil or next(m.vals) ~= nil
-		for id, q in quests do
-			if not sameValues(m.progOut[id], liveValues(m, q)) then
-				markDirty(m, id)
-			end
-		end
-		for id in m.progOut do
-			if quests[id] == nil then
-				m.anyDirty = true -- a quest left the board: the next send drops it
-			end
-		end
+		m.anyDirty = true -- the next send compares the new set and values with the last one
 	end
 
 	-- add `amount` to one indexed objective (capped at its target); true when it moved
@@ -471,6 +539,7 @@ function Server.new(): any
 			return false
 		end
 		local add = math.min(amount, e.target - cur)
+		resetCaps(m) -- a counter objective moved outside the fast path (console fill)
 		local p = m.pend[id]
 		if p == nil then
 			p = {}
@@ -479,7 +548,7 @@ function Server.new(): any
 		p[e.oi] = (p[e.oi] or 0) + add
 		m.pendKey[id] = q.key
 		m.hasPending = true
-		markDirty(m, id)
+		markDirty(m)
 		if cur + add >= e.target and liveComplete(m, q) then
 			m.flagged = true
 		end
@@ -505,7 +574,7 @@ function Server.new(): any
 		vals[e.oi] = v
 		m.pendKey[id] = q.key
 		m.hasPending = true
-		markDirty(m, id)
+		markDirty(m)
 		if Model.objDone(e.o, v) and liveComplete(m, q) then
 			m.flagged = true
 		end
@@ -666,63 +735,111 @@ function Server.new(): any
 		return phase + math.ceil((t + r - phase) / r) * r
 	end
 
+	--[[
+		Live values on the wire, two keys:
+		  extra.progIds = { questId }  the tracked quests, sorted; set only when that set changes
+		  extra.prog    = "3;0,12;7"   per quest of progIds, in order, its live values joined by
+		                               "," and the quests by ";" (whole numbers)
+		A string is copied and diffed as one value, where a table per quest (or one flat array)
+		costs the framework a table copy and a walk per send. Nothing is sent when nothing moved;
+		Progressed fires once per send with the ids whose values moved.
+	]]
 	local function sendProg(player: any)
 		local m = mem[player]
 		if m == nil then
 			return
 		end
-		local out: { [string]: any }
-		local moved: { string } = {}
-		if m.progShape then
-			-- the set of quests changed (a rebuild): walk them all
-			out = {}
-			for id, q in m.quests do
-				local old = m.progOut[id]
-				if m.dirty[id] or old == nil then
-					local values = liveValues(m, q)
-					if old ~= nil and sameValues(old, values) then
-						out[id] = old
-					else
-						out[id] = table.freeze(values)
-						if old ~= nil or m.dirty[id] then
-							table.insert(moved, id)
-						end
-					end
-				else
-					out[id] = old
-				end
+		local quests, pend, vals, acc = m.quests, m.pend, m.vals, m.acc
+		local prevIds, prevParts = m.progIds, m.progParts
+		local ids = prevIds
+		if m.progShape or ids == nil then
+			local list: { string } = {}
+			for id in quests do
+				table.insert(list, id)
+			end
+			table.sort(list)
+			if prevIds == nil or not sameValues(list, prevIds) then
+				ids = table.freeze(list)
 			end
 			m.progShape = false
-		else
-			-- only progress since the last send: replace just those arrays
-			out = table.clone(m.progOut)
-			local quests, pend, vals, count = m.quests, m.pend, m.vals, 0
-			for id in m.dirty do
-				local q = quests[id]
-				if q ~= nil then
-					local base, p, v = q.base, pend[id], vals[id]
-					local values = table.create(#base)
-					for oi = 1, #base do
-						local set = if v ~= nil then v[oi] else nil
-						values[oi] = if set ~= nil
-							then set
-							else base[oi] + (if p ~= nil then p[oi] or 0 else 0)
+		end
+		m.anyDirty = false
+		m.nextSend = nextSendAt(player, now())
+		-- the same set as the last send: compare each value with the last one sent (in place)
+		local same = ids == prevIds and prevParts ~= nil
+		local last: { number } = m.progLast
+		if not same then
+			last = {}
+			m.progLast = last
+		end
+		local parts: { string } = table.create(#(ids :: { string }))
+		local moved: { string } = {}
+		local nums: { number } = m.progNums -- scratch for one quest's values
+		local k = 0
+		for i, id in ids :: { string } do
+			local q = quests[id]
+			local base, p, set, ce = q.base, pend[id], vals[id], q.counters
+			local n = #base
+			local changed = false
+			for oi = 1, n do
+				local value = if set ~= nil then set[oi] else nil
+				if value == nil then
+					value = base[oi] + (if p ~= nil then p[oi] or 0 else 0)
+					local e = if ce ~= nil then ce[oi] else nil
+					if e ~= nil and e.inCap then
+						value += acc[e.o.key] or 0
 					end
-					out[id] = table.freeze(values)
-					count += 1
-					moved[count] = id
+				end
+				k += 1
+				if last[k] ~= value then
+					last[k] = value
+					changed = true
+				end
+				nums[oi] = value :: number
+			end
+			if changed or not same then
+				parts[i] = if n == 1 then tostring(nums[1]) else table.concat(nums, ",", 1, n)
+				if same then
+					table.insert(moved, id)
+				end
+			else
+				parts[i] = (prevParts :: { string })[i]
+			end
+		end
+		if same and #moved == 0 then
+			return -- nothing moved since the last send
+		end
+		local text = table.concat(parts, ";")
+		if not same then
+			-- a new set: a quest moved when its part differs from the last send's (one new on the
+			-- board: when it has progress not yet committed)
+			local before: { [string]: string } = {}
+			if prevIds ~= nil and prevParts ~= nil then
+				for i, id in prevIds do
+					before[id] = prevParts[i]
+				end
+			end
+			for i, id in ids :: { string } do
+				local old = before[id]
+				if old ~= nil then
+					if parts[i] ~= old then
+						table.insert(moved, id)
+					end
+				elseif pend[id] ~= nil or vals[id] ~= nil or (quests[id].counters ~= nil and m.accAny) then
+					table.insert(moved, id)
 				end
 			end
 		end
-		-- frozen: ctx.replicate.set then re-copies only the arrays that are new since the last send
-		table.freeze(out)
-		m.progOut = out
-		table.clear(m.dirty)
-		m.anyDirty = false
-		m.nextSend = nextSendAt(player, now())
-		ctx.replicate.set(player, "prog", out)
-		for _, id in moved do
-			signals.Progressed:Fire(player, id, out[id])
+		m.progIds, m.progParts = ids, parts
+		if ids ~= prevIds then
+			ctx.replicate.set(player, "progIds", ids)
+		end
+		if text ~= m.progText then
+			m.progText = text
+			ctx.replicate.set(player, "prog", text)
+		end
+		if #moved > 0 then
+			signals.Progressed:Fire(player, table.freeze(moved))
 		end
 	end
 
@@ -730,10 +847,12 @@ function Server.new(): any
 		local m = mem[player]
 		if m ~= nil then
 			m.boardSig = nil
-			m.progOut = {}
+			m.progIds, m.progParts, m.progText = nil, nil, nil
+			m.progShape = true
 		end
 		ctx.replicate.set(player, "board", {})
-		ctx.replicate.set(player, "prog", {})
+		ctx.replicate.set(player, "progIds", {})
+		ctx.replicate.set(player, "prog", "")
 	end
 
 	--------------------------------------------------------------------------
@@ -742,6 +861,7 @@ function Server.new(): any
 
 	-- the pending progress taken into a tx goes back to memory when that tx doesn't commit
 	local function restore(m: any, pend: any, vals: any, keys: any)
+		resetCaps(m)
 		for id, p in pend do
 			local cur = m.pend[id]
 			if cur == nil then
@@ -844,6 +964,7 @@ function Server.new(): any
 			out.refusal = "not_loaded"
 			return false, out
 		end
+		resetCaps(m) -- every accumulated amount is in pend, which the tx takes
 		local pend, vals, keys = m.pend, m.vals, m.pendKey
 		local wasFlagged = m.flagged
 		m.pend, m.vals, m.pendKey, m.hasPending = {}, {}, {}, false
@@ -892,6 +1013,7 @@ function Server.new(): any
 		if mem[player] ~= nil then
 			if plain then
 				-- a fold that completed nothing: the folded values are the new base, same index
+				resetCaps(m)
 				for id, n in out.newValues do
 					local q = m.quests[id]
 					if q ~= nil then
@@ -1295,7 +1417,30 @@ function Server.new(): any
 			return false
 		end
 		currentPeriod("daily") -- refresh the period cache once for this call
-		-- addTo, inlined for counters (no value-source reads to look at): this runs per call
+		if periodNow.daily ~= m.capDay or periodNow.weekly ~= m.capWeek then
+			resetCaps(m) -- the amounts so far belong to the ended period's entries
+			m.capDay, m.capWeek = periodNow.daily, periodNow.weekly
+		end
+		local cap = m.cap[key]
+		if cap == nil then
+			cap = capOf(m, list)
+			m.cap[key] = cap
+		end
+		if cap == math.huge then
+			return false -- every objective on this key is complete, at its target or ended
+		end
+		m.hasPending = true
+		m.anyDirty = true
+		local a = (m.acc[key] or 0) + n
+		if a < cap then
+			m.acc[key] = a -- no objective reaches its target: settled later (see settle)
+			m.accAny = true
+			return true
+		end
+		-- an objective reaches its target: the exact per-entry path (clamped, completion flagged)
+		m.acc[key] = nil
+		settle(m)
+		m.cap[key] = nil
 		local pend, moved = m.pend, false
 		for _, e in list do
 			local q = e.q
@@ -1308,22 +1453,17 @@ function Server.new(): any
 			if cur >= target then
 				continue
 			end
-			local add = if n < target - cur then n else target - cur
+			local add = if a < target - cur then a else target - cur
 			if p == nil then
 				p = {}
 				pend[id] = p
 			end
 			p[oi] = (p[oi] or 0) + add
 			m.pendKey[id] = q.key
-			m.dirty[id] = true
 			moved = true
 			if cur + add >= target and liveComplete(m, q) then
 				m.flagged = true
 			end
-		end
-		if moved then
-			m.hasPending = true
-			m.anyDirty = true
 		end
 		return moved
 	end
