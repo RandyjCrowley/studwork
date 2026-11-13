@@ -16,6 +16,7 @@
 	from Vector3 / CFrame.
 ]]
 
+local CastCache = require(script.Parent.CastCache)
 local CF = require(script.Parent.CF)
 
 export type CF = CF.CF
@@ -136,32 +137,6 @@ local function mainPart(inst: any): any
 	return inst.PrimaryPart or partsOf(inst)[1]
 end
 
-local function castParams(opts: CastOpts): any
-	local params = (RaycastParams :: any).new()
-	params.FilterType = (Enum :: any).RaycastFilterType.Exclude
-	local exclude: { any } = {}
-	if opts.exclude ~= nil then
-		for _, inst in opts.exclude do
-			table.insert(exclude, inst)
-		end
-	end
-	if opts.ignoreCharacters then
-		for _, player in game:GetService("Players"):GetPlayers() do
-			if player.Character ~= nil then
-				table.insert(exclude, player.Character)
-			end
-		end
-	end
-	params.FilterDescendantsInstances = exclude
-	if opts.respectCanCollide then
-		params.RespectCanCollide = true
-	end
-	if opts.collisionGroup ~= nil then
-		params.CollisionGroup = opts.collisionGroup
-	end
-	return params
-end
-
 local function toHit(result: any, origin: vector): Hit?
 	if result == nil then
 		return nil
@@ -191,6 +166,39 @@ function World.live(): World?
 	local Workspace: any = services.Workspace
 	local Players: any = services.Players
 	local CollectionService: any = services.CollectionService
+
+	-- One RaycastParams per option set; the character exclude list follows PlayerAdded / PlayerRemoving and each
+	-- player's CharacterAdded / CharacterRemoving (nothing connects until the first cast that ignores characters).
+	local function connection(signal: any, fn: (any) -> ()): () -> ()
+		local c = signal:Connect(fn)
+		return function()
+			c:Disconnect()
+		end
+	end
+	local casts = CastCache.new({
+		newParams = function(): any
+			return (RaycastParams :: any).new()
+		end,
+		excludeFilter = function(): any
+			return (Enum :: any).RaycastFilterType.Exclude
+		end,
+		getPlayers = function(): { any }
+			return Players:GetPlayers()
+		end,
+		playerAdded = function(fn: (any) -> ()): () -> ()
+			return connection(Players.PlayerAdded, fn)
+		end,
+		playerRemoving = function(fn: (any) -> ()): () -> ()
+			return connection(Players.PlayerRemoving, fn)
+		end,
+		characterAdded = function(player: any, fn: (any) -> ()): () -> ()
+			return connection(player.CharacterAdded, fn)
+		end,
+		characterRemoving = function(player: any, fn: (any) -> ()): () -> ()
+			return connection(player.CharacterRemoving, fn)
+		end,
+	})
+	local castParams = casts.params
 
 	return {
 		clock = os.clock,
