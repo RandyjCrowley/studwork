@@ -25,4 +25,6 @@ Kit-level specs and the engine fakes they use (`Fakes.luau`: Players bans, Group
 TextChatService, a fake PlayerGui) (Lune, not synced by Rojo): [`tests/`](tests/)
 ([Fakes.luau](tests/Fakes.luau), [Foundation.spec.luau](tests/Foundation.spec.luau),
 [Moderation.spec.luau](tests/Moderation.spec.luau), [Reports.spec.luau](tests/Reports.spec.luau),
-`Admin*.spec.luau`, `Reports*.spec.luau`).
+`Admin*.spec.luau`, `Reports*.spec.luau`, `Moderation*.spec.luau`, `Integration*.spec.luau`; the
+`*Hardening.spec.luau` files cover the final review's fixes). A game's own specs can use the fakes
+too: see "Tests (mocked)" on the kit page.

@@ -19,7 +19,9 @@ merges it at release time and deletes this file. The kit page is
     only to staff (Players, Announce, Data tabs; teleport, spectate, announce, shutdown, grant
     currency, data view), per-staff rate limits, extensions other modules use to add permissions,
     actions, tabs, data views, an audit sink and a text filter. `allow` (permission plus per-staff
-    limits), `rankOf`/`rankOfUserId` (rank of a present or absent user) and `limitsOf` (role caps).
+    limits; only real bans count toward `bansPerHour`), `rankOf`/`rankOfUserId` (rank of a present
+    or absent user), `rankOfChecked` (the rank only when known without a group lookup; nil =
+    unknown, so callers fail closed), `studioRoleOnly` and `limitsOf` (role caps).
     Studio: everyone is staff; live: nobody unless configured. Optional Economy and TextFilter.
   - **Moderation**: `ban`/`unban` through `Players:BanAsync`/`UnbanAsync` (a transient failure
     kicks locally and goes to a per-user pending entry with a sequence number and a lease, found
@@ -27,11 +29,15 @@ merges it at release time and deletes this file. The kit page is
     `ctx.data.messages`), `serverBan`, `mute`/`unmute` (text chat `CanSend`, optional voice),
     `warn`, offence ladders with decaying strikes (`punish`), an automatic hook (`report`) bounded
     to warn/mute/kick, `record` for other kit modules' audit entries, and a retained audit log
-    chunked per server in `ctx.data.shared`. Every mutating call takes a required actor
+    chunked per server in `ctx.data.shared` (a day read touches at most `audit.chunksPerRead`
+    chunks, paged; a target read one key). Ladder steps may name their message (`key`), offences
+    their warning (`warnKey`). Every mutating call takes a required actor
     (`by = Player | "server" | "console" | "system"`).
   - **Reports**: a mobile-first report screen, rate limits per reporter, pair and target, merged
     duplicates, filtered unattributed notes, reporter ids only for `reports.reporters` staff, no
-    reports about the viewer or higher staff, the staff queue (a sorted map index) as an Admin tab
+    reports about the viewer, higher staff or staff whose rank is unknown, the staff queue (a
+    sorted map index, paged up to `queue.maxOpen`; claimed reports resolved by the claimer or a
+    higher rank) as an Admin tab
     and through `queue`/`detail`/`claim`/`resolve`, optional auto-action through Moderation (off by
     default), the block prompt after a report.
 - `ctx.services.get` allows `GroupService` and `TextChatService` (module-api §24.1).
@@ -146,6 +152,20 @@ merges it at release time and deletes this file. The kit page is
   first draft named no permission for them.
 - **Kit event `RunResult`, not `Result`.** The `special` guardrail refuses kit event names that
   appear in framework code, and the framework has a `Result` type.
+- **Unknown rank fails closed everywhere** (final review H1). `Admin.rankOf` answers 0 for a player
+  whose group lookup hasn't finished, and Moderation and Reports used it as "not staff". Rather
+  than change `rankOf` (frozen), Admin gained `rankOfChecked -> number?` (nil = unknown, never a
+  group lookup); the rank rule refuses `unknown_rank` and the Reports viewer rule hides the report.
+  The Reports viewer rule never spends `groupLookupsPerMinute` (it falls back to the rank stored
+  with the report), so a busy Reports tab can't starve staff role resolution.
+- **Audit reads are bounded** (final review H2). Every `ctx.data.shared` read is an `UpdateAsync`
+  write, so a day read that touched every server's chunk cost one write per server. A day read now
+  touches the directory plus `audit.chunksPerRead` (4) chunks, paged; the cache is time-only; the
+  Audit tab reads the store at most once per request. `ctx.data.shared.get` (§24.3) remains the
+  real fix.
+- **Only bans count toward `bansPerHour`.** `Admin.allow` gained an optional `action` argument
+  (additive): unban, server ban and history check the `ban` permission without using the ban
+  allowance.
 ```
 
 ## known-issues entries (`docs/known-issues.md`)
@@ -164,15 +184,37 @@ merges it at release time and deletes this file. The kit page is
 - **No read on `ctx.data.shared`.** The kit's "reads" of shared keys (the audit day directory,
   the per-target audit index, `bans/p/<userId>`, `r/t/<userId>`) are `update`s returning `old`,
   i.e. full writes that spend the per-server DataStore budget player saves also use. The kit avoids
-  polling them (sorted map indexes instead) and rate-limits audit reads (one per 5 s per staff,
-  cached 30 s). Proposed framework fix: `ctx.data.shared.get(key)` (module-api §24.3 below).
+  polling them (sorted map indexes instead), rate-limits audit reads (one per 5 s per staff,
+  cached 30 s) and bounds a day read to the directory plus `audit.chunksPerRead` chunks, so older
+  chunks of a busy day need more pages. Proposed framework fix: `ctx.data.shared.get(key)`
+  (module-api §24.3 below).
 - **Per-staff limits are per server.** `actionsPerMinute` and `bansPerHour` live in one server's
   memory; a staff member who hops servers gets a fresh count. Bans are also recorded in the staff
   member's own audit index (`a/u/<staffUserId>`), so a spree shows up in one place.
 - **Sorted map index entries expire.** The `pending` and `queue` indexes use a 7-day expiry. A
   pending entry is renewed while it is retried; an open report not touched for 7 days drops out of
-  the queue index although its per-target key remains (it reappears on the next report of that
-  target).
+  the queue index and is closed: the next read or report of that target deletes or restarts its
+  per-target key (reporter ids dropped). A key that is never touched again stays in the store
+  (unlisted); likewise an audit index `a/u/<userId>` drops expired entries only on its next write
+  (every read hides them). A periodic sweep of both would need a key listing the store doesn't
+  offer.
+- **Admin off: no per-staff limits.** With Admin off, `ServerConfig.<Module>.admins` staff are not
+  rate-limited by the kit (`actionsPerMinute`, `bansPerHour` live in Admin; Net limits cover only
+  client requests).
+- **Report caps are per account.** Many alt accounts can file many reports, push single-reporter
+  reports out of a full queue (`queue.maxOpen`) and fill a target's 20-note cap first. Possible
+  later: weigh eviction by account age, keep one note per distinct reporter, alert on evictions.
+- **Report outcome timing.** An accepted report waits for the note filter and two store writes
+  before the "thanks" toast; a capped one answers at once, so a client timing the toast can tell
+  them apart. Possible later: send the toast first and run `submit` in a spawned thread.
+- **Registered tab cells aren't filtered.** Admin sends a registered tab's string cells as given
+  (at most 200 characters); a game must put only keys, numbers or already-filtered text there.
+- **`tools/new-project` can only pin a release tag** (`--tag vX.Y.Z`), so an unreleased kit on a
+  branch can't be tried in a fresh project without a local fixture remote. Proposed: `--ref
+  <branch|sha>` for trying a branch (never for a real game).
+- **`tools/sync-projects` keeps a deleted `client/` mapping.** After `tools/make-module` and
+  deleting the generated `client/` folder, the module's client mapping stays in
+  `default.project.json` until removed by hand.
 - **"sent" means queued.** A cross-server message waits for the owning server's ping (one per 6 s
   per profile) or its next autosave (minutes); a kick older than `kickMaxAgeSeconds` (600 s) on
   arrival is dropped and audited `"failed"`.
@@ -183,15 +225,16 @@ merges it at release time and deletes this file. The kit page is
 - **TextFilter's `maxLength` defaults to 40.** Report notes (`Reports.note.maxLength` 120) and
   announcements (`Admin.announce.maxLength` 200) longer than that are refused by TextFilter (notes
   dropped) until the game raises `config.TextFilter.maxLength`.
-- **Studio skips the rank rule entirely** (self-action included), so rank rules can only be tested
-  in specs with `isStudio = false` or live.
+- **Studio and the rank rule.** In Studio everyone is staff, so the outranked check is skipped
+  for a target whose role comes only from `studioRole`; self-action is still refused, and targets
+  listed in `ServerConfig.Admin.users` are checked normally.
 - **A pending ban kept in memory only** (`Moderation.note.pendingUnsaved`, store and index both
   down) is retried by that server alone; if it shuts down before the store is back, the ban is
   lost (the audit entry remains).
 - **Operational sizes stay in code:** the 200-entry sorted map page, the Reports tab's 20 rows and
   3 detail reads, 100 reporters and 20 notes per report, 50 recently-left players, Admin's
-  100-row/12-column/30000-byte `Rows` limits and the one-hour throttle on Admin's refused built-in
-  audits. Move any that games need to tune into config later (additive).
+  100-row/12-column/30000-byte `Rows` limits, the sweep's `retentionDays + 7` look-back. Move any
+  that games need to tune into config later (additive).
 - `Not verified live` additions: which real `BanAsync` errors are transient, real ban modal,
   alt propagation, device block, cross-server latency, real group ranks, voice mute, `CanSend`
   under platform chat, the panel on phones.
@@ -216,6 +259,15 @@ entry: "**Moderation kit** `Players`, `GroupService`, `TextChatService` from the
 `TextService = textService()` when TextFilter is listed. `GroupService` and `TextChatService` are
 allowed names from v1.8.0 (module-api §24.1)."
 
+Also document in testing.md (and module-api §19.5) that `StudWork.test.sim.bootGame(path, opts)`
+forwards `opts.services` to the sim server, so a game's `Boot.spec.luau` can pass engine fakes:
+`F.bootGame("default.project.json", { services = { GroupService = Fakes.groupService() } })`
+(needed by any game with `ServerConfig.Admin.groups`: the sim has no GroupService, the lookup
+fails and `bootWarnings` is not empty). And correct "kit specs' internal paths are unreachable
+from a game": the kit fakes are reachable at `studwork/packages/kits/moderation/tests/Fakes.luau`
+(single-game project) or `roblox-core/packages/...` (games repo), required as `(require ::
+any)(...)` because luau-lsp resolves string requires relative to the file.
+
 ## kit-contract additions (`docs/framework/kit-contract.md`)
 
 ```markdown
@@ -238,6 +290,9 @@ allowed names from v1.8.0 (module-api §24.1)."
   `announce`, `shutdown`, `grant`, `dataView`; tab ids `players`, `announce`, `data`.
 - **signals:** `StaffJoined(player, role)`. **Uses:** Economy (optional, grant action and Data
   balances), TextFilter (optional, free panel text), `ctx.services` (`GroupService`).
+- **Added in the hardening pass:** `allow(staff, permission, action?)` (only `ban`/`ban.permanent`
+  actions count `bansPerHour`), `rankOfChecked(player | userId) -> number?`,
+  `studioRoleOnly(userId) -> boolean`; config `refusedAuditSeconds`.
 - **Actions:** `run`, `fetch`, `panelOpen` (net.blink `STUDWORK_ADMIN`; server -> client `Rows`,
   `RunResult`, `Spectate`, `Announce`).
 - **Replicated `extra`:** `staff` (staff players only; absent for everyone else). **Save section:** none.
@@ -250,16 +305,17 @@ allowed names from v1.8.0 (module-api §24.1)."
   `mute(target, opts)`, `unmute(target, opts)`, `isMuted(player) -> (boolean, untilTs?)`,
   `warn(target, opts)`, `punish(target, offense, opts) -> (ok, step | reason, status?)`,
   `report(target, source, severity, details?) -> boolean` (never yields; target a Player or user
-  id; true when counted), `audit(opts)`, `record(entry, { by }) -> (ok, reason?)` (whitelisted
+  id; true when counted), `audit(opts) -> (ok, entries | reason, more?)` (`opts.page`; a day read
+  is bounded by `audit.chunksPerRead`), `record(entry, { by }) -> (ok, reason?)` (whitelisted
   actions); each mutating call takes a required `opts.by: Player | "server" | "console" |
   "system"` (`nil` raises) and returns `(ok, statusOrReason)`. Statuses:
   `"banned"`/`"unbanned"`/`"pending"`; `"done"` (here) or `"sent"` (queued cross-server).
   Reasons: `"no_permission"`, `"outranked"`, `"unknown_rank"`, `"invalid"`, `"no_filter"`,
   `"disabled"`, `"rate_limited"`, `"too_long_for_role"`, `"failed"`, `"unavailable"`.
 - **signals:** `Actioned(entry)`, `Muted(player, untilTs?)`, `Banned(userId, seconds)`.
-- **Uses:** Admin's api (`allow`, `can`, `rankOf`, `rankOfUserId`, `limitsOf`) and extensions
+- **Uses:** Admin's api (`allow`, `can`, `rankOf`, `rankOfChecked`, `rankOfUserId`, `limitsOf`) and extensions
   (eight actions, the `audit` tab, the audit sink), TextFilter (staff free text),
-  `ctx.data.shared` (`a/<day>/<job8>/<seq>`, `a/<day>/d`, `a/u/<userId>`, `bans/p/<userId>`),
+  `ctx.data.shared` (`a/<day>/<job8>/<seq>`, `a/<day>/d`, `a/u/<userId>`, `a/s`, `bans/p/<userId>`),
   `ctx.data.sortedMap("pending")`, `ctx.data.messages`, `ctx.services` (`Players`,
   `TextChatService`).
 - **Replicated `extra`:** `muted` (own player). **Save section:** `moderation`, not replicated.
@@ -402,27 +458,21 @@ defaults (helper 3600, moderator 86400), `grant = { max, currencies }`, the swee
 returning summaries plus `detail()`, the store-down pending case (`"pending"`, `pendingUnsaved`),
 absolute messaged mute end, trusted-actor text, the Studio rank skip, refused staff audits.
 
+Fixed in the code since the first draft of this list (no longer open): Admin's optional
+TextFilter (Addendum F), the panel's resolve note, the double-counted Audit tab fetch, the total
+Studio rank skip, Admin's fixed-hour refused throttle (now `config.Admin.refusedAuditSeconds`),
+the grant amount in the audit, `Admin.result.claimed`; and the final review's findings (unknown
+ranks, bounded audit reads, role caps on delivery, retention, the Reports tab's group budget,
+reports past 200, the submit/resolve race, bans-only `bansPerHour`, claimer-only resolve, spectate
+cleanup, flush races).
+
 Still open (for the maintainer; the code is what the page describes):
 
-- **Admin's optional TextFilter (Addendum F)** is being wired on a separate branch. Until it lands,
-  Admin + TextFilter alone has no panel text filter (free announcements answer `"no_filter"`)
-  unless a module calls `registerTextFilter`; Moderation doesn't register one. The page describes
-  the Addendum F behaviour.
-- **The panel's resolve note.** Admin hands a row action's picked note to `run` as `args.note`;
-  Reports' `resolve` row action reads `args.text`, so a note picked in the panel is dropped (the
-  resolution itself works). `resolve(..., { note })` through code or the console is unaffected.
-- **Audit tab fetch counted twice.** Admin counts a registered tab's fetch once (`allow`), and
-  Moderation's Audit tab fetch reads through `audit` with the staff actor, which calls `allow`
-  again and is also subject to `audit.readSecondsPerStaff`.
-- **Studio rank skip is total.** The code skips the rank rule for every Studio target, including
-  self-action and targets with a `users` entry; Addendum E only asked to skip it when the target's
-  role comes from `studioRole`.
-- **Admin's refused-audit throttle** is a fixed hour in Admin, not `audit.refusedEverySeconds`
-  (Admin can't read Moderation's config).
-- **Grant audit entries lose the amount.** Admin's `AuditRecord` carries `amount` and `currency`;
-  Moderation's sink doesn't copy them into the `AuditEntry`.
-- **Missing result string.** Reports' `claim` answers `"claimed"` through the panel as
-  `Admin.result.claimed`, which has no English default; `Admin.result.not_found` reads "That player
-  isn't in this server" also for a missing report.
-- **Multi-server specs** (lease takeover between two servers, report spam across servers) and the
-  bench variant belong to the sims step.
+- **`Admin.result.not_found`** reads "That player isn't in this server" also for a missing report
+  (a Reports row action); a neutral wording or a Reports-specific key would read better.
+- **Known issues above that have a possible later fix:** report outcome timing, alt-account
+  gaming of report caps, per-server staff limits, Admin-off limits, untouched report and audit
+  index keys, `ctx.data.shared.get` (§24.3).
+- **Tooling seen in the first dogfood:** `tools/new-project --ref` and the stale `client/`
+  mapping kept by `tools/sync-projects` (known issues above); both are framework tools, not kit
+  code.
