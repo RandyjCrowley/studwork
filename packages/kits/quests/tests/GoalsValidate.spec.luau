@@ -90,6 +90,93 @@ describe("Goals validation: what passes", function()
 	end)
 end)
 
+describe("Goals validation: positions, two forms", function()
+	it("a target position and a fallback may be an array or named x, y, z", function()
+		local chain = {
+			goal("a", { call = true }, { target = { position = { 1, 2, 3 } }, fallback = { 4, 5, 6 } }),
+			goal(
+				"b",
+				{ call = true },
+				{ target = { position = { x = 1, y = 2, z = 3 } }, fallback = { x = 4, y = 5, z = 6 } }
+			),
+			goal(
+				"c",
+				{ call = true },
+				{ target = { position = { x = 1, y = 2, z = 3 } }, fallback = { 4, 5, 6 } }
+			),
+		}
+		expect(Validate.check(chain, env())).toEqual({})
+	end)
+
+	it("Validate.position and Validate.toArray read both forms and refuse the rest", function()
+		expect(Validate.position({ 1, 2, 3 })).toBe(true)
+		expect(Validate.position({ x = 1, y = 2, z = 3 })).toBe(true)
+		expect(Validate.toArray({ x = 1, y = 2, z = 3 })).toEqual({ 1, 2, 3 })
+		expect(Validate.toArray({ 7, 8, 9 })).toEqual({ 7, 8, 9 })
+		for _, bad in
+			{
+				{ 1, 2 },
+				{ x = 1, y = 2 },
+				{ x = 1, y = "2", z = 3 },
+				{ x = 1, y = 2, z = 0 / 0 },
+				{ 1, 2, math.huge },
+				"x",
+				5,
+			}
+		do
+			expect(Validate.position(bad)).toBe(false)
+			expect(Validate.toArray(bad)).toBe(nil)
+		end
+		expect(Validate.toArray(nil)).toBe(nil)
+	end)
+
+	it("a named position with a missing or non-numeric axis is refused, naming the goal", function()
+		expectOne(
+			Validate.check(
+				{ goal("a", { call = true }, { target = { position = { x = 1, y = 2 } } }) },
+				env()
+			),
+			"goal 'a'",
+			"target.position must be three numbers"
+		)
+		expectOne(
+			Validate.check({ goal("a", { call = true }, { fallback = { x = 1, y = 2, z = "3" } }) }, env()),
+			"goal 'a'",
+			"fallback must be three numbers"
+		)
+	end)
+end)
+
+describe("Goals validation: funnel warnings (not errors)", function()
+	local chain = {
+		goal("a", { call = true }, { funnel = "FirstCoins" }),
+		goal("b", { call = true }, { funnel = "Missing" }),
+		goal("c", { call = true }),
+		goal("d", { call = true }, { funnel = "AlsoMissing" }),
+	}
+
+	it("names every goal whose funnel step isn't in analytics.funnel", function()
+		local w = Validate.warnings(chain, { "Joined", "FirstCoins" })
+		expect(#w).toBe(2)
+		expect(has(w, "goal 'b': funnel step 'Missing' is not in GameConfig.analytics.funnel")).toBe(true)
+		expect(has(w, "goal 'd': funnel step 'AlsoMissing'")).toBe(true)
+	end)
+
+	it("is not a boot error: check() stays empty for the same chain", function()
+		expect(Validate.check(chain, env())).toEqual({})
+	end)
+
+	it(
+		"no warning when every step is listed, when no goal has a step, or when the list is unknown",
+		function()
+			expect(Validate.warnings(chain, { "FirstCoins", "Missing", "AlsoMissing" })).toEqual({})
+			expect(Validate.warnings({ goal("c", { call = true }) }, {})).toEqual({})
+			expect(Validate.warnings(chain, nil)).toEqual({})
+			expect(Validate.warnings(nil, { "Joined" })).toEqual({})
+		end
+	)
+end)
+
 describe("Goals validation: one bad chain per rule", function()
 	it("a bad id, a duplicate id", function()
 		expectOne(Validate.check({ goal("bad id", { call = true }) }, env()), "bad id")
