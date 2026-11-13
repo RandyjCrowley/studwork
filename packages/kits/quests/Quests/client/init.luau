@@ -111,8 +111,9 @@ end
 local function openOdds(tableId: string, odds: any)
 	local UI = ui()
 	local items = {}
-	for id, def in gameItems() do
+	for key, def in gameItems() do
 		if type(def) == "table" then
+			local id = if type(def.id) == "string" then def.id else key -- the catalog is a list of defs
 			table.insert(items, {
 				id = id,
 				name = if type(def.name) == "string" then def.name else id,

@@ -167,7 +167,7 @@ function Board.Screen(props: any): any
 	local endsAt = State.tabEndsAt(views, tab)
 	if endsAt ~= nil then
 		children.Resets = Row.label({
-			text = UI.text("Quests.resetsIn", { time = State.duration(State.resetsIn(endsAt, now)) }),
+			text = UI.text(State.resetsLine(State.resetsIn(endsAt, now))),
 			color = MUTED,
 			layoutOrder = 2,
 		})

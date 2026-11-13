@@ -25,8 +25,10 @@
 	  State.progressOf(view) -> (value, target, ratio)   every objective as one bar
 	  State.resetsIn(endsAt, now) -> number        seconds, never negative
 	  State.duration(seconds) -> string            "h:mm"
+	  State.resetsLine(seconds) -> (key, args)     "Resets in" text: h:mm, or days + hours from 24 h on
 	  State.tabEndsAt(views, tab) -> number?       the earliest endsAt of the tab's slot quests
 	  State.objectiveLine(objective) -> (key, args)   the UI.text key and args of an objective line
+	  State.itemName(items, id) -> string          an item's display name (the id when unknown)
 	  State.rewardLine(reward, ctx?) -> (key, args)   the UI.text key and args of a reward chip
 
 	Nothing here can write: the server owns every value.
@@ -446,6 +448,21 @@ function State.duration(seconds: number): string
 	return string.format("%d:%02d", minutes // 60, minutes % 60)
 end
 
+-- The "Resets in" text: h:mm below a day, "{days}d {hours}h" from 24 h on (a week is "7d 0h",
+-- not "168:00"). Returns the UI.text key and its args.
+function State.resetsLine(seconds: number): (string, { [string]: any })
+	local s = math.max(0, math.floor(num(seconds, 0)))
+	local minutes = math.ceil(s / 60)
+	if minutes >= 24 * 60 then
+		local hours = minutes // 60 -- a part hour counts as a full one: never shows less time than is left
+		if minutes % 60 ~= 0 then
+			hours += 1
+		end
+		return "Quests.resetsInDays", { days = hours // 24, hours = hours % 24 }
+	end
+	return "Quests.resetsIn", { time = State.duration(s) }
+end
+
 function State.tabEndsAt(views: { View }, tab: string): number?
 	local best: number? = nil
 	for _, v in State.inTab(views, tab) do
@@ -471,6 +488,25 @@ function State.objectiveLine(objective: any): (string, { [string]: any })
 	return "Quests.objective.counter", { key = objective.key or "" }
 end
 
+-- The display name of an item id from GameConfig.items (the catalog list of { id, name, ... }; a map
+-- id -> def also works); the id itself when the catalog doesn't know it.
+function State.itemName(items: any, id: any): any
+	if type(items) ~= "table" then
+		return id
+	end
+	local def = items[id]
+	if type(def) ~= "table" then
+		def = nil
+		for _, entry in items do
+			if type(entry) == "table" and entry.id == id then
+				def = entry
+				break
+			end
+		end
+	end
+	return if type(def) == "table" and type(def.name) == "string" then def.name else id
+end
+
 -- ctx = { items = GameConfig.items?, primaryCurrency = string? }
 function State.rewardLine(reward: any, ctx: any?): (string, { [string]: any })
 	local c = ctx or {}
@@ -479,8 +515,7 @@ function State.rewardLine(reward: any, ctx: any?): (string, { [string]: any })
 		return "Quests.reward.currency",
 			{ amount = reward.amount, currency = reward.currency or c.primaryCurrency or "Coins" }
 	elseif kind == "item" then
-		local def = if type(c.items) == "table" then c.items[reward.item] else nil
-		local name = if type(def) == "table" and type(def.name) == "string" then def.name else reward.item
+		local name = State.itemName(c.items, reward.item)
 		if type(reward.count) == "number" and reward.count > 1 then
 			return "Quests.reward.item", { item = `{name} x{reward.count}` }
 		end
