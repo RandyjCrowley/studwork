@@ -1,5 +1,9 @@
 # Pending edits to shared/off-limits files: `carry` kit (v1.8.0)
 
+**Status: final.** Complete as of the round's last commit on `feature/v1.8-carry`. Every builder
+subsection below is filled in or says "none"; the orchestrator added the final-review and
+footprint sections at the end of the round.
+
 The designer and the design fixer wrote this file, for round `v1.8-carry`.
 - **Who writes:** each builder appends only to its own lettered subsection under each file's heading,
   so parallel builder commits don't conflict on the same hunk.
@@ -14,6 +18,30 @@ Merge order and owners:
 - **D** = sims/bench builder
 
 A builder with nothing to add under a heading leaves its subsection empty (don't delete the heading).
+
+---
+
+## Footprint outside the kit (audit at the round's end)
+
+**Framework files touched: none.** `git diff --stat fd651d7..feature/v1.8-carry -- packages/framework
+packages/ui` is empty. No off-limits doc (CHANGELOG, README, VERSION, module-api/reference,
+kit-contract, guardrails, known-issues, decisions, manual-qa) and no CI or root project file changed.
+
+Every file outside `packages/kits/carry/`, `docs/framework/kits/carry.md`, `docs/pending/carry.md` and
+`examples/carry/` that the branch changes:
+
+| File | Change | Why |
+|---|---|---|
+| `templates/new-game/default.project.json` | +27, `tools/sync-projects` output | lint runs `sync-projects --check`; the tool maps every kit module into every project |
+| `examples/sandbox/default.project.json`, `examples/sandbox/foundation-only.project.json` | +27 each, tool output | same |
+| `examples/overrides/ov-{a,b,c,d,e,f}/default.project.json` | +27 each, tool output | same |
+| `examples/modules/session-leaderboard/tests/fixture-game/default.project.json` | +27, tool output | same |
+| `tools/lune/NewGame.spec.luau` | 1 line: module count 15 -> 17 | the manifest appends discovered kit modules |
+| `tools/lune/bench/replication.luau` | +25/-2, additive | registers the kit's bench variants (see "Bench variants") |
+| `tools/lune/bench/CarryVariant.luau` | new file | the kit's bench variants |
+
+At merge: re-run `tools/sync-projects` instead of resolving the project JSON by hand, and set the
+`NewGame.spec.luau` count to the number of kit modules present after both kits land.
 
 ---
 
@@ -45,7 +73,9 @@ lists them as such.
 
 ## Edits made on the branch (not pending): tool output and non-off-limits specs
 
-- **`tools/sync-projects` output** (`templates/**/default.project.json`, `examples/sandbox/*.project.json`,
+- **`tools/sync-projects` output** (`templates/new-game/default.project.json`, `examples/sandbox/*.project.json`,
+  `examples/overrides/ov-*/default.project.json`,
+  `examples/modules/session-leaderboard/tests/fixture-game/default.project.json`,
   `examples/carry/default.project.json`).
   - **Why:** `tools/lint` runs `sync-projects --check`, and the tool maps every kit module into every
     project. So once `packages/kits/carry/{Carry,Movement}/` exist, lint and the pre-commit hook fail
@@ -79,30 +109,39 @@ lists them as such.
 ### Added
 - `carry` kit (`packages/kits/carry/`, see [carry.md](docs/framework/kits/carry.md)):
   - **Carry:** objects carried by one or more players. The server drives them (anchored, CFrame
-    interpolated on Heartbeat, rate-clamped). Includes hand-off, throw-and-catch, join/leave, drop
-    rules, delivery zones (`Delivered` fires once per arming), a kill plane, the `carryPickUp` /
-    `carryDrop` / `carryHandOff` actions, and touch, keyboard and gamepad bindings.
+    interpolated on Heartbeat, rate-clamped, `CanQuery` off while carried). Includes hand-off,
+    throw-and-catch, join/leave, drop rules (a hard landing needs both the speed and a minimum fall
+    height, so a jump never counts), delivery zones (`Delivered` fires once per arming, with the
+    carrier list and timings), a kill plane, the `carryPickUp` / `carryDrop` / `carryHandOff`
+    actions, and touch, keyboard and gamepad bindings. Dropped objects go to a `CarryDropped`
+    collision group that excludes characters; `CanCollide` is never turned off by default.
   - **Movement:** a server-side movement validator. It checks a sliding-window speed cap with
     ping-aware lag allowance, a per-sample teleport cap, an analytic path sweep against tagged
     `hazard`/`noEntry`/`checkpoint` volumes, a ground cast with a jump/fall envelope, a wall sweep and
-    a rise cap. Platform- and seat-relative motion, server-move anchors and respawn settling cover
-    legitimate moves. Also `startRun`/`endRun`, `teleport`/`exempt`, and a `log` (default) / `strike`
-    / `resetPosition` / `disqualifyRun` policy.
-  - Both are additive kit modules, and each works without the other. `useWorld` is a documented
-    kit-level test seam.
+    a rise cap. Its casts respect `CanCollide` and the character's own collision group, so zones,
+    checkpoints and carried or dropped objects are never a wall. Platform- and seat-relative motion,
+    server-move anchors and respawn settling cover legitimate moves. Also `startRun`/`endRun`,
+    `teleport`/`exempt`, `active`, and a `log` (default) / `strike` / `resetPosition` /
+    `disqualifyRun` policy. A Studio-only `movement samples` console command shows a player's live
+    samples.
+  - Both are additive kit modules, and each works without the other: with Movement absent or its
+    flag off, Carry falls back to its own clamp. `useWorld` is a documented kit-level test seam.
+  - Known issue: at the default cadence the two modules cost more than the 20% tick budget (see
+    known-issues).
 ```
 
 ### B (Carry builder)
 
-(none expected; add a line only if the build changed the design's public surface.)
+None: folded into A's entry above (the entry describes the final behaviour; every builder and fixer
+change is to a feature new in this release, so there is no "Changed"/"Fixed" line).
 
 ### C (Movement builder)
 
-(none expected, for the same reason.)
+None: folded into A's entry.
 
 ### D (sims/bench builder)
 
-(none expected.)
+None.
 
 ---
 
@@ -208,9 +247,44 @@ Docs relied on:
 
 ### B (Carry builder)
 
+None.
+
 ### C (Movement builder)
 
+None.
+
 ### D (sims/bench builder)
+
+None.
+
+### Final fixes (Studio block and final review)
+
+```markdown
+## Movement's casts use the engine's collision filter, and Carry gives characters their own group (v1.8.0)
+
+**Decision:**
+- Movement's wall sweep and ground cast set `RaycastParams.RespectCanCollide = true` and
+  `RaycastParams.CollisionGroup` to the character root's own group (read on the server, refreshed
+  with the ping), with every character excluded.
+- Carry turns `CanQuery` off on a carried object (back on when it is put down), so a game's own
+  raycasts don't hit it either.
+- Dropped objects go to `"CarryDropped"`; for that group to exclude characters, the live adapter puts
+  character parts still in `"Default"` into `"CarryCharacters"`.
+- `Movement.active(player?)` says whether Movement is policing that player now. Carry uses the raw
+  root under its own clamp while it is false (flag off), the same as with Movement absent.
+
+**Why:**
+- By default `Raycast`/`Blockcast` hit any part with `CanQuery = true`, including `CanCollide = false`
+  parts, and filter by the params' group (`"Default"`), not the character's. Without the filter a wall
+  sweep struck every player walking through a zone, a checkpoint or a carried object: invisible in
+  Lune (the fake skipped non-colliding parts) and found live in Studio.
+- A kill switch must turn a module off, not turn its sibling's trust model into "untrusted".
+
+Docs relied on:
+- raycasting: https://create.roblox.com/docs/workspace/raycasting
+- RaycastParams: https://create.roblox.com/docs/reference/engine/datatypes/RaycastParams
+- collisions (collision groups): https://create.roblox.com/docs/workspace/collisions
+```
 
 ---
 
@@ -224,7 +298,7 @@ module-reference.md. `useWorld` is kit API, not a framework hook.
 
 ### B / C / D
 
-(none expected.)
+None.
 
 ---
 
@@ -276,16 +350,16 @@ modules go under "## Carry kit"**, with kit folder `Carry` (`Modules.kitFolder("
 
 ### B (Carry builder)
 
-(If the built API's argument names or order differ from the design, correct the Carry entry above in
-place and note the change in the build report.)
+None: the entry above matches the built `Carry/shared/Types.luau` (checked at the round's end).
 
 ### C (Movement builder)
 
-(The same rule as B, for the Movement entry.)
+None: the entry above matches the built `Movement/shared/Types.luau`, including `active` (added by
+the final fix pass).
 
 ### D (sims/bench builder)
 
-(none expected.)
+None.
 
 ---
 
@@ -298,8 +372,9 @@ No new lint rule. Carry and Movement are expected to pass `modules`, `remotes`, 
 
 ### B / C / D
 
-(If a real gap turns up during the build, note it here with a proposed diff in a fenced block.
-Otherwise leave this empty.)
+None. One guardrail fired during the build and was respected, not changed: `[remotes] Instance.new
+with a dynamic class name` refused the fixture's `Instance.new(props.ClassName)`; the fixture now
+picks the class from a fixed list.
 
 ---
 
@@ -316,7 +391,7 @@ If the file exists and is an index of kit pages, append:
 
 ### B / C / D
 
-(none expected.)
+None.
 
 ---
 
@@ -355,18 +430,17 @@ horizontal, so it doesn't see vertical noclip.
 
 ### B (Carry builder)
 
-(Append only a finding from the build that the design didn't anticipate.)
+None beyond the final-review entries below (B's model-pivot and wobble notes are folded in there).
 
 ### C (Movement builder)
 
-(The same. If Studio shows `GetPropertyChangedSignal("CFrame")` firing for physics replication, add
-the fallback entry from carry.md "Engine facts Phase 1 must verify in Studio", item 1.)
+None. The Studio block did not show `GetPropertyChangedSignal("CFrame")` firing for physics
+replication (a client-side teleport still struck; a server write opened an anchor), so the fallback
+entry isn't needed.
 
 ### D (sims/bench builder)
 
-(The same. If the KITS-ALL+carry bench still misses ≤ 1.128 ms after two optimization passes, add the
-entry here with both numbers and the cadence knobs: `wallSweep.everySamples`, `groundCast.skipStuds`,
-`motionHz`, `sampleHz`.)
+The budget entry is under "Perf fix 1" below (final numbers).
 
 ### Studio fix 1 (fix builder)
 
@@ -385,27 +459,110 @@ code in Studio once. The carry kit's `FakeWorld` casts now use the engine's filt
 raycaster.
 ```
 
-### Perf fix 1 (carry perf fixer)
+### Perf fix 1 (carry perf fixer; numbers updated by the orchestrator at the round's end)
 
-The KITS-ALL+carry variant still misses 1.128 ms after the allocation pass (measured: about 3.1 ms of
-Carry + Movement Luau per bench tick, against 0.188 ms of headroom). Paste as a known issue:
+The KITS-ALL+carry variant still misses 1.128 ms after two optimization passes (cadence knobs, then
+an allocation and stagger pass). Numbers are `tools/bench` medians of 5 runs on the round's final
+head, with the fake world's own cost removed through each variant's `-CTL` control. Paste as a
+known issue:
 
 ```markdown
 ### Carry and Movement cost more than the 20% tick budget at the default cadence (v1.8.0)
 
-With 50 players sampled by Movement and 12 objects carried by 4 players each, the two modules add
-about 3.1 ms of Luau per second of game time in `tools/bench` (variant KITS-ALL+carry, net of the
-fake world), against the 0.19 ms the budget leaves; engine casts and CFrame writes come on top. Most
-of it is Movement's checks (about 3 µs per player sample, 500 samples per second at `sampleHz = 10`)
-and Carry's logic step (about 12 µs per carried object at 10 Hz). The cost scales with these knobs,
-largest effect first: `sampleHz` (linear in samples), `wallSweep.everySamples`,
+`tools/bench` (one bench tick = one second of game time, 50 players):
+
+| Variant | Total ms/tick | Carry + Movement Luau (variant minus its control) | Engine calls per tick | Engine cost at Studio prices |
+|---|---:|---:|---|---:|
+| KITS-ALL+carry (12 objects × 4 carriers, 50 players sampled) | 6.36 | 3.30 | 226 Raycast, 70 Blockcast, 360 CFrame writes | ≈ 0.91 |
+| MOVEMENT-50 (50 players at 10 Hz, Carry idle) | 4.73 | 1.94 | 226 Raycast, 93 Blockcast | ≈ 0.33 |
+| CARRY-20x4 (20 objects × 4 carriers, Movement off) | 4.52 | 1.44 | 600 CFrame writes | ≈ 1.02 |
+| KITS-ALL+carry-FLOOR (both booted, nobody playing) | 0.83 | ≈ 0.10 over KITS-ALL-STEP | none | 0 |
+
+The budget leaves 0.19 ms (1.128 ms, 20% over the v1.7.0 KITS-ALL reference of 0.94 ms). KITS-ALL
+without the kit is unchanged (0.92 ms). Studio prices, measured on the Studio server VM (median of
+5 × 1000): Raycast 0.89 µs, Blockcast 1.39 µs, anchored CFrame write 1.70 µs.
+
+Where it goes: Movement's checks (about 3 µs per player sample, 500 samples per second at
+`sampleHz = 10`) and Carry's logic step (about 12 µs per carried object at 10 Hz). The cost scales
+with these knobs, largest effect first: `sampleHz` (linear in samples), `wallSweep.everySamples`,
 `groundCast.skipStuds`, `motionHz`. `staggerBuckets` only spreads the samples across frames; it
 doesn't change the total.
 
-The shared ticker creates a coroutine for every `onTick` call (about 0.4 µs and 1.2 KB each, about
-0.05 ms per second at the kit's 100 calls per second). A non-yielding fast path in the ticker, or a
-fixed-timestep lifecycle primitive, would remove that, but it is a small part of the total.
+Live-only costs the bench doesn't see:
+- A carried object held still is still rewritten at `motionHz` (30 writes per second, each
+  replicated), because Carry marks it dirty every logic tick.
+- Movement's live cast builds a new `RaycastParams` and a character exclude list from
+  `Players:GetPlayers()` on every cast (about 300 casts per second at 50 players).
+
+Follow-ups, roughly 0.2–0.4 ms each: cache `humanoidFacts` per carrier per logic tick; a batch
+`lastValid` for Carry; skip writes for an unchanged pose; cache `RaycastParams` per option set and
+rebuild the exclude list only on character added/removing. The shared ticker also creates a coroutine
+for every `onTick` call (about 0.4 µs and 1.2 KB each, about 0.05 ms per second at the kit's 100
+calls per second); a non-yielding fast path or a fixed-timestep lifecycle primitive would remove that,
+but it is a small part of the total.
 ```
+
+### Final review (orchestrator; open Medium and Low findings, not fixed this round)
+
+The final review's three Highs were fixed (`Movement.active` fallback, the hard-landing fall floor,
+the casts' collision filter). These Medium and Low findings stay open; paste as known issues:
+
+```markdown
+### Carry: open edges (v1.8.0)
+
+- **WalkSpeed restore:** releasing an object divides the current `WalkSpeed` by the carry factor. If
+  game code wrote `WalkSpeed` during the carry (a sprint, a pad, a status effect), the player keeps a
+  higher speed than intended (16 written mid-carry becomes 18.8), and Movement's cap follows it.
+  Avoid writing `WalkSpeed` while a player carries, or re-set it on `Dropped`/`Delivered`.
+- **Model pivots:** a Model's pose is read from `GetBoundingBox()` (the box centre) but written with
+  `PivotTo` (the pivot), so a Model whose pivot isn't at its box centre jumps by the offset on
+  pick-up, reset and delivery. Put carriable Models' pivots at the box centre. Parts are unaffected.
+- **Collision groups:** Carry's live adapter moves character parts still in `"Default"` into
+  `"CarryCharacters"`, so collision rules written against `"Default"` stop applying to players. For
+  about the first second after a spawn (before that move is seen), Movement's casts may still use
+  `"Default"`.
+- **Model parts:** `setCollide`/`setCollisionGroup` act on every part of a Model, so decorative
+  non-colliding parts become solid after the first drop, and a settle restores `"Default"` on every
+  part rather than each part's own group.
+- **`carrierDied = false`** is effectively ignored with Movement on: the dead carrier is released on
+  the next tick as `Dropped("teleport")`. Without Movement the body keeps its slot until
+  `CharacterRemoving`.
+- **Untagging mid-carry:** removing the tag (or the instance) while an object is carried or thrown
+  leaves an instance that still exists anchored with `CanCollide` off.
+- **A throw that settles inside the catch window** becomes `idle` without `Dropped("missedThrow")`
+  (unlikely: settling takes at least 1 s against a 1.2 s window).
+- **Re-registering** a carriable tag already watched duplicates its tag-added/removed connections.
+  Movement's `startRun`/`exempt`/`setSpeedCap` for a player who already left create a state that is
+  never removed.
+- **Wobble** offsets Parts only; a Model gets `onWobble` events but no visual offset.
+- **Hard landing:** a hard landing needs a fall of at least `hardLandingSpeed² / (2 × gravity)`
+  (7.7 studs at the defaults), so a jump under jitter never drops the object; a network freeze in the
+  last 7.7 studs of a real cliff fall can hide a hard landing.
+
+### Movement: ping under Studio's network simulator (v1.8.0)
+
+With Studio's network simulator at 300 ms, `Player:GetNetworkPing()` on the server read about 0.2 ms
+while the client showed about 650 ms (client and server share one process). Movement's lag allowance
+then falls back to its 0.25 s floor (0.6 s for the window and teleport cap), and a normal run still
+drew no strike in the sims and in Studio. Confirm the ping-aware allowance on a deployed server with
+real latency.
+
+### The carry kit's FakeWorld can't model a server move before the client's first packet (v1.8.0)
+
+In `FakeWorld`, a server `PivotTo` issued less than one round trip after `CharacterAdded` can read
+back a stale pre-move sample. Specs keep such moves at least 2 × the base latency after spawn. A
+test-world limitation, not a Movement bug.
+```
+
+**For the merge session (not known-issues text):**
+- **Squash-merge `feature/v1.8-carry`, or reword commit `5c9dc83` before any push.** That first
+  design-draft commit quotes a private concept name and refers to a private game; later commits
+  removed both from the tree, and the privacy check passes on the tree and on `git log -p`, but a
+  history-keeping merge publishes the old text.
+- Round-process wording ("this round", "the prompt says", "builder C", "the orchestrator asks") is
+  in `carry.md` and some test headers. Nothing private; reword to neutral text when integrating.
+- `tools/doctor` in a game built from this branch prints "StudWork 1.7.1": no version bump in this
+  parallel round. The modules declare `framework = "^1.7.0"`.
 
 ---
 
@@ -431,9 +588,18 @@ fixed-timestep lifecycle primitive, would remove that, but it is a small part of
       object pushed off the map comes back to its spawn.
 ```
 
-### B / C / D
+### B / C / D (and the Studio block)
 
-(Append a scenario only if the build turned up one the design didn't foresee.)
+```markdown
+- [ ] A carriable **Model** (with a `PrimaryPart` at one end) does not jump on pick-up, reset or
+      delivery once its pivot is at its box centre; note the jump if it isn't (known issue).
+- [ ] With `wallSweep = "strike"`, carrying an object past walls, through a checkpoint and past a
+      just-dropped object gives zero strikes; a client-side teleport still strikes.
+- [ ] On a deployed (not Studio) server with real latency, `Player:GetNetworkPing()` is non-zero
+      and a normal run at about 300 ms draws no strike.
+- [ ] After a cold server start, a dropped object doesn't collide with players
+      (`CarryDropped` × `CarryCharacters`) but does collide with the floor.
+```
 
 ---
 
@@ -468,8 +634,8 @@ is fixed and the quickstart's warning against using `--modules` for these two na
 
 ### B / C / D
 
-(Note here if the module count, or any other pinned list, needs a different number, for example
-because a third module folder was added.)
+None: the kit has two module folders, so `NewGame.spec.luau`'s count is 17 on this branch (15 + 2).
+With the `quests` kit merged too, it is 15 plus every new kit module.
 
 ---
 
@@ -493,8 +659,8 @@ require(Modules:WaitForChild("Movement"):WaitForChild("module")),
 
 ### B / C / D
 
-(D: list any line in `examples/carry/default.project.json` that `sync-projects` doesn't generate, such
-as the fixture's own `src/` mapping. That file is kit-owned, not off-limits.)
+`examples/carry/default.project.json` is kit-owned. Beyond the `sync-projects` module mapping it holds
+the fixture's own hand-written `src/` mapping (server, client, shared), like every other example.
 
 ---
 
@@ -512,4 +678,18 @@ The file isn't off-limits, but both rounds may add variants to it.
 
 ### B / C / D
 
-(D: the exact lines touched, and the first floor-only measurement.)
+D's edit to `tools/lune/bench/replication.luau` (+25/-2, additive; the quests round may add its own
+variant lines next to these, keep both):
+- a `require("./CarryVariant")` after the `SectionCache` require;
+- `bootKits(players, all)` becomes `bootKits(players, all, carryPlan: any?)`, which calls
+  `carryPlan.extend(modules, config)` before the harness boots and `carryPlan.start(h, list)` after
+  the players join;
+- `CarryVariant.register({ variants, tickFns, order = ORDER, bootKits, apis, runtimes, diff })` right
+  after `ORDER` is defined;
+- `CarryVariant.report()` at the end (the engine-call table).
+
+The variants (`KITS-ALL+carry-FLOOR`, `-CTL`, `KITS-ALL+carry`, `MOVEMENT-50(-CTL)`,
+`CARRY-80-CTL`, `CARRY-20x4`, plus `KITS-ALL-STEP`) step 30 × 1/30 s per bench tick so every handler
+runs at its real cadence, and each has a control that boots the same fake world without the modules.
+First floor-only measurement: `KITS-ALL+carry-FLOOR` 0.96 ms (D), 0.83 ms on the final head. Final
+numbers: see the known-issues entry under "Perf fix 1".

@@ -150,7 +150,7 @@ export type World = {
   killY: () -> number,                                      -- Workspace.FallenPartsDestroyHeight
   cast: (origin: vector, dir: vector, opts: CastOpts) -> Hit?,             -- Raycast
   blockcast: (cf: CF, size: vector, dir: vector, opts: CastOpts) -> Hit?,  -- Blockcast
-  boundsOf: (inst: any) -> (CF, vector),                    -- pivot CF and size (part: CFrame/Size; model: GetBoundingBox)
+  boundsOf: (inst: any) -> (CF, vector),                    -- pose CF and size (part: CFrame/Size; model: GetBoundingBox, the box CENTER)
   surfaceVelocityOf: (inst: any) -> vector,                 -- anchored part's AssemblyLinearVelocity (conveyors), else zero
   tagged: (tag: string) -> { any },
   onTagAdded: (tag: string, fn: (any) -> ()) -> () -> (),   -- returns a disconnect
@@ -531,6 +531,12 @@ object pushed, dropped or thrown into a zone doesn't count.
   `world.setCollisionGroup`) that collides with everything except player characters, and assigns
   every carriable to it immediately on drop (no delay). A game may set `collisionGroup` to its
   own group instead (e.g. to also exclude NPCs); Carry only ever excludes characters by default.
+  - **Side effect on characters:** for `"CarryDropped"` to exclude characters, the live adapter
+    registers a second group, `"CarryCharacters"`, and moves every character part that is still in
+    `"Default"` into it (parts a game already put in its own group are left alone). Collision rules
+    a game wrote against `"Default"` (e.g. `"Default"` × `"Ghost"` not collidable) then no longer
+    apply to players: write them against `"CarryCharacters"` too, or put characters in your own
+    group and set `collisionGroup` to a group that doesn't collide with it.
   - **`dropNoCollideSeconds`** (deprecated as the default path, kept as an opt-in escape hatch
     for a game that can't register collision groups): when set, Carry additionally sets
     `CanCollide = false` for that many seconds on top of the collision group. Document the known
@@ -659,6 +665,10 @@ The client part `Carry/client/init.luau` has `client = "Carry"` in `module.luau`
 - **Streaming:**
   - Carry sets `ModelStreamingMode = Atomic` on carriable Models when it first sees them, so a model
     never half-streams.
+  - **Put a carriable Model's pivot at its bounding-box centre.** Carry reads a Model's pose from
+    `GetBoundingBox()` (the box centre) but moves it with `PivotTo` (the pivot), so a Model whose
+    pivot sits elsewhere (a `PrimaryPart` at one end, common in imported furniture) jumps by that
+    offset on pick-up, reset and delivery (known issue). Parts are unaffected.
   - The client tolerates a streamed-out object: `objectOf` returns nil, wobble skips it, `carrying()`
     still returns the id, and the widget still shows.
   - Server state never depends on what a client has streamed, so only a live check covers the
