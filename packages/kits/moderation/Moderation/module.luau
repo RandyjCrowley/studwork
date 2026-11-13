@@ -92,7 +92,11 @@ export type API = {
 		severity: number,
 		details: { [string]: any }?
 	) -> boolean,
-	audit: (opts: { by: Actor, target: number?, day: number?, limit: number? }) -> (boolean, any),
+	-- (Addendum G) opts.page (1..): a day read is paged by audit.chunksPerRead chunks, newest first;
+	-- the third value is true when older chunks exist
+	audit: (
+		opts: { by: Actor, target: number?, day: number?, limit: number?, page: number? }
+	) -> (boolean, any, boolean?),
 	record: (
 		entry: {
 			action: string,
@@ -168,6 +172,7 @@ return StudWork.defineModule({
 				detailsMaxBytes = "integer(0..)",
 				refusedEverySeconds = "number(0..)",
 				shutdownSeconds = "number(0..)",
+				chunksPerRead = "integer(1..)",
 			},
 			retry = {
 				base = "number(0..)",
@@ -241,6 +246,8 @@ return StudWork.defineModule({
 				detailsMaxBytes = 200,
 				refusedEverySeconds = HOUR,
 				shutdownSeconds = 5,
+				-- (Addendum G) chunk keys one day read touches (plus the day directory); older pages on demand
+				chunksPerRead = 4,
 			},
 			retry = { base = 5, factor = 2, max = 300, maxAttempts = 20 },
 			crossServer = { kickMaxAgeSeconds = 600, perTargetPerHour = 5 },

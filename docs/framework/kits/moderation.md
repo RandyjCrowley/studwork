@@ -62,6 +62,7 @@ TextFilter = { maxLength = 200 },
 
 ```lua
 -- spec sketch (the kit's real specs: packages/kits/moderation/tests/*.spec.luau)
+-- path from this repo's root; from a game see "Tests (mocked)" below (studwork/... and (require :: any))
 local Fakes = require("packages/kits/moderation/tests/Fakes.luau")
 local players = Fakes.players()                      -- BanAsync / UnbanAsync / GetBanHistoryAsync, recorded
 local h = StudWork.test.harness({ modules = { Moderation }, isStudio = false,
@@ -121,28 +122,37 @@ code). Forgetting it can never grant power silently.
 |---|---|---|---|
 | `"server"` | trusted game code (your modules) | never refused for permission or rank; its text is used as given | `byKind = "server"`, `by = 0` |
 | `"console"` | a console command run without a player | as `"server"` | `byKind = "console"`, `by = 0` |
-| a `Player` | a staff request (the panel, or your code acting for a player) | with Admin enabled: `Admin.allow(by, perm)` (permission plus per-staff limits), the rank rule and the role caps. Admin off: allowed only when `ctx.isStudio` or `by.UserId` is in `ServerConfig.<Module>.admins` | `byKind = "staff"`, `by = UserId` |
+| a `Player` | a staff request (the panel, or your code acting for a player) | with Admin enabled: `Admin.allow(by, perm, action)` (permission plus per-staff limits), the rank rule and the role caps. Admin off: allowed only when `ctx.isStudio` or `by.UserId` is in `ServerConfig.<Module>.admins` | `byKind = "staff"`, `by = UserId` |
 | `"system"` | automatic actions: the `Moderation.report` ladder, Reports' `autoAction` | only actions in `config.Moderation.auto.permissions` (default `warn`, `mute`, `kick`; never `ban` unless you add it); `history`, `audit` and the Reports queue calls refuse it (`"no_permission"`) | `byKind = "system"`, `by = 0` |
 
 Refused actions are audited with `status = "refused"`, bounded so a loop can't flood the log: a
 refused `"system"` action at most once per (target, source), and a refused staff request at most
 once per (staff, action), per `config.Moderation.audit.refusedEverySeconds` (default 3600). Admin's
-own built-in actions follow the same once per (staff, action) per hour rule through the sink.
+own refused built-in actions follow the same once per (staff, action) rule through the sink, per
+`config.Admin.refusedAuditSeconds` (default 3600).
 
 Rules that hold for every staff action:
 
 - **No self-action, no upward action.** Staff can't act on themselves or on staff whose role
   `rank` is equal or higher (reason `"outranked"`). `"server"` and `"console"` are exempt. For a
+  target in this server, the rank comes from `Admin.rankOfChecked`: while that player's role isn't
+  resolved yet (a group lookup in flight, failed or over budget) the rank is **unknown**, never
+  "not staff", and the action is refused with `"unknown_rank"` until the re-check succeeds. For a
   target that isn't in this server, the rank comes from `Admin.rankOfUserId`; if that lookup fails
   or is over the group budget, the action is refused with `"unknown_rank"` (fail closed). With
   Admin off, staff-on-staff action is refused when the target is in `ServerConfig.<Module>.admins`.
 - **Studio: everyone is staff** with `config.Admin.studioRole` (default `"owner"`), the same rule
   as the framework's Studio admins (a `users` entry still wins, so you can test a lower role).
-  Because everyone would then outrank or equal everyone, **the rank rule is skipped in Studio**
-  (self and outranked checks alike); test rank rules in specs with `isStudio = false`. **Live:
+  Because everyone would then equal everyone, **the outranked check is skipped in Studio for a
+  target whose role comes only from `studioRole`** (`Admin.studioRoleOnly(userId)`). Self-action
+  is still refused in Studio, and a target with a `ServerConfig.Admin.users` entry is checked
+  normally, so you can test the rank rule in Studio by listing both players in `users`; specs can
+  also use `isStudio = false`. **Live:
   nobody is staff unless configured** in `ServerConfig.Admin.users` or `.groups` (or, with Admin
   off, `ServerConfig.<Module>.admins`).
 - **Per-staff limits are counted once per action.** `Admin.allow` counts; `Admin.can` doesn't.
+  Only an actual ban (`ban`, or a permanent one) counts toward `limits.bansPerHour`: an unban, a
+  server ban or a ban-history read checks the `ban` permission without using the ban allowance.
   The module API (Moderation, Reports) calls `allow` for a staff actor. Admin's own request
   handling counts its **built-in** actions and a **registered tab's fetch** once (`allow`), and
   only checks `isStaff` plus `can` before a **registered** action or row action, whose `run` calls
@@ -150,7 +160,10 @@ Rules that hold for every staff action:
 - **Admin off.** A module can't read the framework's top-level `ServerConfig.admins` (it only sees
   `ctx.serverConfig`, its own part), so the fallback list is per module:
   `ServerConfig.Moderation.admins` and `ServerConfig.Reports.admins` (`{ number }`). A shared
-  `ctx.framework.isAdmin(player)` is proposed in the pending file, not done.
+  `ctx.framework.isAdmin(player)` is proposed in the pending file, not done. With Admin off there
+  are **no per-staff limits** (`actionsPerMinute`, `bansPerHour`): Net limits only cover client
+  requests, so a fallback admin acting through your own server code is not rate-limited by the
+  kit. Keep Admin on for any game with more than a trusted handful of staff.
 - **The console is server-only.** The framework's console runs a command without a player, so
   every kit console command acts as `by = "console"`: whoever can run server code (the Studio
   command bar, the developer console with edit access) can use it. A command given a player is
@@ -202,7 +215,8 @@ to take a default role out of use, give nobody that role (and, if you like, `per
 | `groupLookupsPerMinute` | `60` | group lookups this server may make per minute; over budget, the role comes from the cache or is none, and the player is looked up again later |
 | `groupRetrySeconds` | `60` | after a failed or over-budget lookup, the player's role is resolved again this much later (until it succeeds) |
 | `limits.actionsPerMinute` | `30` | counted staff actions (`allow`) per staff member per minute, in this server (staff-abuse brake); over it: `"rate_limited"` |
-| `limits.bansPerHour` | `20` | `allow` calls for `ban` or `ban.permanent` per staff member per hour, in this server; over it: `"rate_limited"` |
+| `limits.bansPerHour` | `20` | bans (an `allow` whose action is `ban` or `ban.permanent`) per staff member per hour, in this server; over it: `"rate_limited"`. Unbans, server bans and history reads don't count |
+| `refusedAuditSeconds` | `3600` | a refused built-in panel action is audited at most once per (staff, action) per this many seconds |
 | `panel.playerListMax` | `50` | rows per page in the panel's Players tab (1..200) |
 | `grant.max` | `10000` | the largest amount one grant-currency action may give (1..`grant.max`) |
 | `grant.currencies` | `{}` | the currencies the grant action offers; `{}` = Economy's primary currency only, and then only when it isn't a paid currency (a paid currency is offered only when you list it) |
@@ -225,8 +239,9 @@ public. Secrets (who is staff, anti-cheat thresholds) go in `ServerConfig`.
 first (no group lookup for a listed user); in Studio, `studioRole`; otherwise every group rule,
 through `GroupService:GetRolesInGroupAsync(userId, groupId)` (in a `pcall`, cached per user and
 group for `groupCacheSeconds`, within `groupLookupsPerMinute`). The highest-rank role that matches
-wins. A failed lookup means "not staff" (or the cached role), is logged, and is retried after
-`groupRetrySeconds`. Prefer `roleId`: Roblox says a role's rank "does not determine its position
+wins. A failed lookup means "not staff" for permissions (or the cached role), is logged, and is
+retried after `groupRetrySeconds`; for the rank rule and the Reports viewer rule that player's rank
+is unknown until then (`rankOfChecked` answers nil), so they fail closed. Prefer `roleId`: Roblox says a role's rank "does not determine its position
 in the role hierarchy. Use the stable `Id`", and only public roles are returned
 ([GroupService.GetRolesInGroupAsync](https://create.roblox.com/docs/reference/engine/classes/GroupService#GetRolesInGroupAsync)).
 `Player:GetRankInGroup` and even `GetRankInGroupAsync` are deprecated in favour of it
@@ -239,13 +254,24 @@ the join order may wait up to `groupRetrySeconds` for their role.
 ### API (server)
 
 - `can(player, permission) -> boolean`: a pure permission check (no counting). **(contract)**
-- `allow(staff: Player, permission) -> (boolean, reason?)`: the permission check **plus** the
-  per-staff limits: every allowed call counts toward `limits.actionsPerMinute`, and a `"ban"` or
-  `"ban.permanent"` call also toward `limits.bansPerHour` (counted per user id, so a rejoin
-  doesn't reset them). Reasons `"no_permission"`, `"rate_limited"`, `"disabled"` (flag off).
+- `allow(staff: Player, permission, action?) -> (boolean, reason?)`: the permission check **plus**
+  the per-staff limits: every allowed call counts toward `limits.actionsPerMinute`, and a call
+  whose `action` (default: the permission) is `"ban"` or `"ban.permanent"` also toward
+  `limits.bansPerHour` (counted per user id, so a rejoin doesn't reset them). Pass the action when
+  it differs from the permission (Moderation passes `"unban"`, `"serverBan"`, `"history"` with the
+  `ban` permission, so they don't use the ban allowance; `action` added in this release). Reasons `"no_permission"`, `"rate_limited"`, `"disabled"` (flag off).
   Moderation and Reports call `allow`, not `can`, for every staff actor. **(contract)**
-- `rankOf(player) -> number`: the role rank of a player in this server (`0` = not staff).
-  **(contract)**
+- `rankOf(player) -> number`: the role rank of a player in this server (`0` = not staff, **or not
+  resolved yet**: use `rankOfChecked` for any security decision). **(contract)**
+- `rankOfChecked(player | userId) -> number?`: the rank only when it is **known without a group
+  lookup**; `nil` = unknown (a lookup in flight, failed or over budget). A Player in this server:
+  their resolved role (`0` = resolved, not staff). A user id: that player if in this server, else
+  the `users` map, Studio's `studioRole`, or the group rules from a fresh cache entry only. Never
+  yields and never spends `groupLookupsPerMinute`. Moderation's rank rule and the Reports viewer
+  rule use it and fail closed on `nil`. (Added in this release.)
+- `studioRoleOnly(userId) -> boolean`: true in Studio when the user's role comes only from
+  `studioRole` (no `ServerConfig.Admin.users` entry); Admin and Moderation skip the outranked check
+  for such a target (self-action is still refused). Never yields.
 - `rankOfUserId(userId) -> (ok: boolean, rank: number)`: yields. An online, resolved player is
   answered at once; otherwise the `users` map, then (live) the group rules through GroupService
   with the same cache and budget; in Studio an unlisted user has the `studioRole` rank. `0` = not
@@ -313,7 +339,8 @@ What Admin checks before calling `run` (a request from the client is a request, 
    sent that staff member for that tab; its choices must be one of the row action's `presets` and
    `notes`.
 4. The target: `"player"` must be in this server (`"not_found"`), `"userId"` any user id; then the
-   rank rule (`"outranked"`, `"unknown_rank"`; skipped in Studio).
+   rank rule (`"outranked"`, `"unknown_rank"`; in Studio skipped only for a `studioRole`-only
+   target, self-action still refused).
 5. Free text through the text filter; only the broadcast string reaches `run` as `args.text`.
 
 `run`'s second value becomes the reply: a reason or status `x` is sent as `Admin.result.x`; a
@@ -325,7 +352,7 @@ that errors replies `"failed"`.
 | Action id | Permission | Target | What it does |
 |---|---|---|---|
 | `teleportTo`, `bring` | `teleport` | player | moves the staff to the target or the target to the staff (next to them); `onStaffMove` hooks run first; audited `"teleport"` |
-| `spectate`, `stopSpectate` | `spectate` | player, none | sends the target's user id (or nil) to that staff's client only (`Spectate`) and sets their `ReplicationFocus`; `spectate` is audited |
+| `spectate`, `stopSpectate` | `spectate` | player, none | sends the target's user id (or nil) to that staff's client only (`Spectate`) and sets their `ReplicationFocus`; `spectate` is audited. When the target leaves, every staff member spectating them gets `Spectate(nil)` and their `ReplicationFocus` cleared |
 | `announce` | `announce` | none | a preset from `announce.presetKeys`, or (with `announce.freeText`) typed text filtered `"public"`; sent to everyone in this server; audited |
 | `shutdown` | `shutdown` | none | kicks everyone in this server with a preset from `shutdown.presetKeys` (localized per player) and kicks every later join; audited. Moderation flushes the audit and pending writes when the server closes (`audit.shutdownSeconds`) |
 | `grant` | `data.grant` | player | `Economy.grant(target, amount, "admin:<staffUserId>", currency)`; the amount 1..`grant.max`, the currency from `grant.currencies` (or the primary currency). Only offered with Economy enabled and a currency to give; audited with amount and currency |
@@ -339,13 +366,13 @@ module, rate-limited by the framework's Net, reachable in specs with `h:action`)
 
 | Direction | Name | Who |
 |---|---|---|
-| client -> server (actions) | `Run(actionId, targetUserId?, preset?, duration?, text?)` (1 per s, burst 5), `Fetch(tabId, page)` (1 per s, burst 4), `PanelOpen(0)` (one per 5 s, burst 2; Blink needs a data field) | any client may send; the server checks staff first |
+| client -> server (actions) | `run(actionId, targetUserId?, preset?, duration?, text?)` (1 per s, burst 5), `fetch(tabId, page)` (1 per s, burst 4), `panelOpen(0)` (one per 5 s, burst 2; Blink needs a data field) | any client may send; the server checks staff first |
 | server -> one staff | `Rows(tabId, page, json)`, `RunResult(ok, key)`, `Spectate(userId?)` | only that staff player |
 | server -> all | `Announce(payload)` | everyone in this server |
 
 Wire encodings (the `net.blink` shape is fixed, so some arguments share a slot):
 
-- **Row action:** `Run("<tabId>/<rowActionId>", nil, rowId, nil, "<preset>" | "<preset>|<note>")`;
+- **Row action:** `run("<tabId>/<rowActionId>", nil, rowId, nil, "<preset>" | "<preset>|<note>")`;
   `rowId` rides in the `preset` slot, the choices in `text`.
 - **Amount** (the grant action): in the `duration` slot; the currency in `preset`.
 - **Announce payload:** `"k|<strings key>"` (a preset, localized by each client) or
@@ -372,7 +399,7 @@ is lost or the flag goes off. Never `setAll`; the staff list is never replicated
 The panel's React code lives in the **server** part (`Admin/server/Panel/`) and is cloned into a
 `ScreenGui` named `StudWorkAdminPanel` (`ResetOnSpawn = false`) in the staff player's `PlayerGui`
 only, so it replicates to that player only: a non-staff client never receives the panel's code. It
-is removed when the role is lost or the flag goes off; `PanelOpen` re-sends the `staff` state and
+is removed when the role is lost or the flag goes off; `panelOpen` re-sends the `staff` state and
 re-delivers a missing panel. (Spec seam: delivery calls `player:FindFirstChild("PlayerGui")`;
 specs give mock players a fake `PlayerGui` and may replace `placePanel`.) The client part is tiny:
 `StudWork.use(Admin).isStaff()`, `.permissions()`, `.role()`, `.panel()` (opens the delivered panel
@@ -422,20 +449,21 @@ None. Roles come from `ServerConfig` and group lookups each session.
 | `mute.voice` | `false` | a mute also silences voice (`AudioDeviceInput.AccessType = Allow` with an empty list); verify live |
 | `mute.presetKeys` | `{ "Moderation.mute.generic", "Moderation.mute.spam", "Moderation.mute.language" }` | mute reasons; the first is the default |
 | `warn.presetKeys` | `{ "Moderation.warn.rules", "Moderation.warn.language", "Moderation.warn.cheating" }` | warnings staff may pick |
-| `ladders` | `{ default = { { action = "warn" }, { action = "mute", seconds = 600 }, { action = "kick" }, { action = "ban", seconds = 86400 } } }` | escalation steps; `punish` takes the next one. A `ban` step without `seconds` is permanent |
-| `offenses` | `cheating`, `harassment`, `rules` (each `ladder = "default"`, `displayKey = "Moderation.ban.<id>"`) | `{ [offense] = { ladder, displayKey } }`: which ladder an offence climbs and the ban message it uses; labels `Moderation.offense.<id>` |
+| `ladders` | `{ default = { { action = "warn" }, { action = "mute", seconds = 600 }, { action = "kick" }, { action = "ban", seconds = 86400 } } }` | escalation steps; `punish` takes the next one. A `ban` step without `seconds` is permanent. A step may carry `key`, the message it uses (one of that action's presets: `warn.presetKeys`, `mute.presetKeys`, `kick.presetKeys`, or for a ban `ban.displayKeys` or an offence's `displayKey`; checked at boot). Without one: a warn uses the offence's `warnKey`, then the first of `warn.presetKeys`; a mute or kick the first of its presets; a ban the offence's `displayKey`, then `ban.defaultDisplayKey` |
+| `offenses` | `cheating`, `harassment`, `rules` (each `ladder = "default"`, `displayKey = "Moderation.ban.<id>"`) | `{ [offense] = { ladder, displayKey, warnKey? } }`: which ladder an offence climbs, the ban message it uses and (optional) the warning a `warn` step sends for it (one of `warn.presetKeys`, checked at boot); labels `Moderation.offense.<id>` |
 | `strikes.decayDays` | `30` | a strike older than this no longer counts |
 | `strikes.max` | `20` | strikes kept per player |
 | `auto.enabled` | `true` | `report` may act on its own |
 | `auto.permissions` | `{ "warn", "mute", "kick" }` | the only actions `by = "system"` may take (no `ban` by default) |
 | `auto.sources` | `{}` | `{ [source] = { threshold, windowSeconds, offense } }`: when the severity a player collects from one source within `windowSeconds` reaches `threshold`, `punish` runs for `offense`. Public (replicated with `GameConfig`): prefer `ServerConfig.Moderation.autoSources` |
-| `audit.retentionDays` | `30` | audit days are deleted after this (1..90) |
+| `audit.retentionDays` | `30` | audit days are deleted after this (1..90); older entries are never returned, and `a/u/<userId>` drops them on its next write |
 | `audit.perTargetMax` | `30` | entries kept in one player's index `a/u/<userId>` |
 | `audit.flushSeconds` | `15` | how often buffered entries are written (only when there are any) |
 | `audit.chunkSize` | `100` | entries per audit chunk key before a new chunk starts |
 | `audit.bufferMax` | `500` | entries buffered in memory; past it the oldest are dropped (and counted in the log) |
 | `audit.readSecondsPerStaff` | `5` | one audit read per staff member per this many seconds (`"rate_limited"`) |
-| `audit.readCacheSeconds` | `30` | an audit read result is reused for this long |
+| `audit.readCacheSeconds` | `30` | an audit read result is reused for this long (time only: new entries don't clear it; this server's own entries are added from memory) |
+| `audit.chunksPerRead` | `4` | chunk keys one day read touches (plus the day directory), newest first; older chunks on the next page |
 | `audit.privateReasonMax` | `300` | characters of `privateReason` kept in the audit (the full text goes only to `BanAsync`) |
 | `audit.detailsMaxBytes` | `200` | `report` details kept in the audit entry, encoded |
 | `audit.refusedEverySeconds` | `3600` | a refused action is audited at most once per (target, source) or (staff, action) per this |
@@ -529,7 +557,9 @@ inside `ctx.tx`. All take a required `opts.by` (see Actors) and return `(ok, sta
   step); for a target in this server, `step` is `"warn"`, `"mute"`, `"kick"` or `"ban"` and
   `status` the inner action's status. For an absent target the step is chosen on delivery, so it
   returns `(true, "sent", "sent")`; a staff sender must then hold the permission of every step of
-  that offence's ladder. Refused: `(false, reason)`. A strike is recorded only when the step was
+  that offence's ladder, and the sender's role caps (`maxBanSeconds`, `maxMuteSeconds`) travel with
+  the message: the target's server refuses a step longer than them (`"too_long_for_role"`,
+  audited `"refused"`). Refused: `(false, reason)`. A strike is recorded only when the step was
   applied (`"done"`, `"sent"`, `"banned"`, `"pending"`), never for a refused or failed step.
 - `report(target: Player | number, source, severity, details?) -> boolean` **(contract)**: the
   automatic hook for your anti-cheat or chat heuristics. Never yields (the punish is spawned).
@@ -538,10 +568,15 @@ inside `ctx.tx`. All take a required `opts.by` (see Actors) and return `(ok, sta
   crossing `threshold` runs `punish` with `by = "system"` and starts the window over. Works for
   targets that already left (by user id). `details` are encoded to at most
   `audit.detailsMaxBytes`, server only, kept in the audit entry.
-- `audit({ by, target?, day?, limit? }) -> (ok, { AuditEntry } | reason)` **(contract)**: a staff
-  actor needs `audit.read`, `"system"` is refused; `limit` defaults to `panel.auditPageSize`, at
-  most `panel.auditMaxRows`; at most one read per staff member per `audit.readSecondsPerStaff`
-  (`"rate_limited"`), results cached `audit.readCacheSeconds`.
+- `audit({ by, target?, day?, limit?, page? }) -> (ok, { AuditEntry } | reason, more?)`
+  **(contract)**: a staff actor needs `audit.read`, `"system"` is refused; `limit` defaults to
+  `panel.auditPageSize`, at most `panel.auditMaxRows`; at most one read per staff member per
+  `audit.readSecondsPerStaff` (`"rate_limited"`), results cached `audit.readCacheSeconds`. With a
+  `target`, only that player's index `a/u/<userId>` is read. Without one, a day read touches the
+  day directory plus at most `audit.chunksPerRead` chunk keys, newest first; `page` (default 1)
+  picks the next `chunksPerRead` chunks and the third value `more` is true when older chunks exist
+  (`page` and `more` added in this release). Entries older than `audit.retentionDays` are never
+  returned.
 - `record(entry, { by }) -> (ok, reason?)` **(contract)**: lets other kit modules write an audit
   entry (Reports' claim and resolve). Server only; no permission check (the caller decides).
   `entry = { action, target?, reasonKey?, note?, seconds?, status? }`; `action` must be one of
@@ -615,6 +650,7 @@ and per user or per chunk.
 | `ctx.data.shared` | `a/u/<userId>` | the last `audit.perTargetMax` entries about (or, for bans, by) one player |
 | `ctx.data.shared` | `bans/p/<userId>` | the pending ban or unban for one user: `{ kind = "ban" \| "unban", seq, seconds, displayKey, privateReason, by, at, attempts, owner, leaseUntil }` |
 | sorted map `pending` | key `userId` | `{ kind, seq, owner, leaseUntil }`: the discovery index of pending entries, expiry `pending.indexExpiryDays`, renewed |
+| `ctx.data.shared` | `a/s` | the retention sweep's marker `{ day }`: every day up to it is swept |
 | sorted map `pending` | key `sweep` | the lease for the audit retention sweep |
 
 ### Pending bans and unbans
@@ -666,17 +702,19 @@ voice mute uses `AudioDeviceInput` access lists, which "should only be assigned 
 | `recentSeconds` | `600` | players who left this server within this time can still be reported |
 | `contextMaxBytes` | `600` | size cap of the context registered functions add |
 | `queue.maxOpen` | `300` | open reports kept in the queue; when full, a new report evicts the lowest-priority one (fewest distinct reporters, then oldest), and the newcomer itself is dropped if it is the lowest |
-| `queue.indexExpiryDays` | `7` | expiry of a `queue` index entry, renewed on every write to that report; a report untouched for longer also starts over on its next report |
+| `queue.indexExpiryDays` | `7` | expiry of a `queue` index entry, renewed on every write to that report. A report untouched for longer is closed: the next read deletes its key (reporter ids and notes with it) and the next report starts over. Reporter ids older than this are dropped on every write |
 | `autoAction.enabled` | `false` | feed reports into `Moderation.report` |
 | `autoAction.distinctReporters` | `5` | distinct reporters within the window that trigger it |
 | `autoAction.windowSeconds` | `1800` | the window (and at most one trigger per window per target) |
 | `autoAction.source`, `autoAction.severity` | `"reports"`, `1` | the `report(target, source, severity)` call made (a Player, or a user id for a target who left); still bounded by `Moderation.auto.permissions`, and the source must exist in Moderation's sources |
 | `blockPrompt` | `true` | after a report of a player in this server, offer `SetCore("PromptBlockPlayer", target)` |
 
-Over any limit the reporter sees the same "thanks" as for an accepted report: nothing tells a
-spammer which limit they hit or that the report was dropped. Limits are counted server-side
-(`reports stats` on the console). The limit values are in `GameConfig` and so readable by
-clients; the secrecy is about the outcome of a single report, not the numbers.
+Over any limit the reporter sees the same "thanks" as for an accepted report: nothing in the
+reply tells a spammer which limit they hit or that the report was dropped. Limits are counted
+server-side (`reports stats` on the console). The limit values are in `GameConfig` and so
+readable by clients; the secrecy is about the outcome of a single report, not the numbers. Known
+limit: an accepted report waits for the note filter and two store writes before the toast, a
+capped one doesn't, so a client timing the toast can tell them apart (see the pending file).
 
 ### ServerConfig (`ServerConfig.Reports`)
 
@@ -693,17 +731,23 @@ clients; the secrecy is about the outcome of a single report, not the numbers.
   `"target_day"`, `"failed"`.
 - `queue({ by, status?, limit? }) -> (ok, { ReportSummary } | reason)` **(contract)**: needs
   `reports.read`. Reads the `queue` index with `range` (no store write), highest priority first;
-  `status` `"open"` or `"claimed"`; `limit` default 50, at most 200. Never contains reports whose
-  target is the viewer or a staff member of equal or higher rank (with Admin off: targets in the
-  admins list). `ReportSummary = { id, at, lastAt, target, targetName, category, count, distinct,
+  `status` `"open"` or `"claimed"`; `limit` default 50, at most `max(200, queue.maxOpen)`; the
+  index is paged through (200 entries a `range`), so every open report is reachable. Never
+  contains reports whose target is the viewer or a staff member of equal or higher rank (with
+  Admin off: targets in the admins list). The target's rank comes only from what is known without
+  a group lookup (`Admin.rankOfChecked`, then the rank stored with the report when it was filed);
+  a target whose rank is unknown is **hidden**, so listing the queue never spends Admin's
+  `groupLookupsPerMinute`. `ReportSummary = { id, at, lastAt, target, targetName, category, count, distinct,
   status, claimedBy? }` (no reporter ids, no notes).
 - `detail(reportId, { by }) -> (ok, Report | reason)` **(contract)**: needs `reports.read`; the
   only path to a report's notes and reporter ids (one store read). Hidden or missing:
-  `"not_found"`.
+  `"not_found"`. A queue entry whose report key is gone (a resolve that raced a submit in another
+  server) is removed from the index when staff open, claim or resolve it.
 - `claim(reportId, { by }) -> (ok, reason?)` **(contract)**: needs `reports.resolve`; `"claimed"`
   when another staff member holds it. Audited `"report_claimed"`.
 - `resolve(reportId, resolution, { by, note? }) -> (ok, reason?)` **(contract)**: needs
-  `reports.resolve`; `resolution` is `"actioned"`, `"no_action"` or `"dismissed"`; `note` one of
+  `reports.resolve`; a report claimed by another staff member can be resolved only by that
+  claimer or by staff of a higher rank (`"server"` and `"console"` always), else `"claimed"`; `resolution` is `"actioned"`, `"no_action"` or `"dismissed"`; `note` one of
   `Reports.resolveNote.actioned`, `.noViolation`, `.duplicate`, `.insufficient`. Writes an audit
   entry `"report_resolved"` (reason key `Reports.resolution.<resolution>`) through
   `Moderation.record`, **without reporter ids**, and clears the per-target key and its index
@@ -729,8 +773,8 @@ Report = { id ("<targetUserId>-<firstAt>"), at, target, targetName, category (th
 ### Network and client
 
 `net.blink` (RemoteScope `STUDWORK_REPORTS`): the client -> server request is the §9 action
-`Submit(targetUserId: f64, category: string(1..32), note: string(0..200)?)` (one per 10 s, burst
-2); the answer is a `ctx.net.feedback` toast with a key (`Reports.thanks`, or `Reports.disabled`
+`submit(targetUserId: f64, category: string(1..32), note: string(0..200)?)` (one per 10 s, burst
+2; action ids are lowercase: `h:action(player, "Reports", "submit", ...)` in specs); the answer is a `ctx.net.feedback` toast with a key (`Reports.thanks`, or `Reports.disabled`
 while the flag is off). The server validates the target (in this server or recently left), the
 category and the note length before anything else.
 
@@ -743,7 +787,7 @@ like the panel (667x375, 44 px targets, theme tokens, `UI.text` keys `Reports.*`
 animations, so reduced motion is respected by construction).
 
 The staff queue is the **Reports** tab in Admin's panel (`reports.read`, the same viewer rules as
-`queue`): 20 rows per page, columns id, when, player (`Name (id)`), category, count, status,
+`queue`): 20 rows per page, as many pages as `queue.maxOpen` needs, columns id, when, player (`Name (id)`), category, count, status,
 notes, plus reporters (the distinct count) with `reports.reporters`. Notes and reporter ids are
 filled in only on rows the viewer has claimed (at most 3 full reads per page). Row actions:
 `claim` and `resolve` (`reports.resolve`; resolve offers the three resolutions and the four note
@@ -770,10 +814,12 @@ anything yields).
 
 | Store | Key | Holds |
 |---|---|---|
-| `ctx.data.shared` | `r/t/<userId>` | the merged open report about one target (with its per-day count for `perTargetPerDay`) |
+| `ctx.data.shared` | `r/t/<userId>` | the merged open report about one target (with its per-day count for `perTargetPerDay`, and the target's rank when known at report time); closed and deleted when read after `queue.indexExpiryDays` without a write |
 | sorted map `queue` | key `targetUserId` | a `ReportSummary`; sort key = priority (distinct reporters, most first, then `at`); expiry `queue.indexExpiryDays`, renewed on every write. The panel lists the queue with `range`, never by rewriting a value |
 
-Resolved reports keep no key of their own: they become an audit entry (no reporter ids).
+Resolved reports keep no key of their own: they become an audit entry (no reporter ids). A
+report key that is never read or written again after its index entry expired stays in the store
+until it is (it is no longer listed anywhere); see the pending file.
 
 ## Audit log
 
@@ -796,14 +842,24 @@ AuditEntry = { id: string, at: number, server: string (JobId, or "studio"), plac
   once, and appends to the small per-target index `a/u/<userId>`. Entries are buffered in memory
   (at most `audit.bufferMax`; past that the oldest are dropped and the count logged) and flushed
   every `audit.flushSeconds`, only when the buffer isn't empty. A failed flush keeps the buffer
-  and retries with backoff; shutdown flushes once more within `audit.shutdownSeconds`.
+  and retries with backoff; shutdown flushes once more within `audit.shutdownSeconds`. One flush
+  runs at a time (the shutdown flush waits for a running one), and entries appended while a write
+  yields are kept for the next flush.
 - **Retention:** `audit.retentionDays` (default 30, 1..90). A sweep runs once at server start and
   then every 6 hours, by the server that wins the `sweep` lease in the `pending` sorted map: it
-  deletes an expired day's chunks listed in its directory key, then the directory key. Roblox
+  deletes an expired day's chunks listed in its directory key, then the directory key. It starts
+  after the persisted marker `a/s` and looks back at most `retentionDays + 7` days, so days missed
+  while no server swept are still deleted. A player's index `a/u/<userId>` drops entries older
+  than `retentionDays` on each write; an index that is never written again keeps its old entries in
+  the store (hidden from every read) until it is. Roblox
   keeps its own ban history independently: unbanning "does not remove their ban history"
   ([Bans](https://create.roblox.com/docs/production/bans)).
 - **Who reads it:** `audit.read` staff, through the Audit tab or `Moderation.audit`, at most once
   per `audit.readSecondsPerStaff` per staff member, cached `audit.readCacheSeconds`.
+- **What a read costs.** `ctx.data.shared` has no plain read, so every key read is an
+  `UpdateAsync`. A day read is therefore bounded: the directory plus `audit.chunksPerRead` chunk
+  keys (newest first), whatever the number of servers that logged that day. The Audit tab reads the
+  store at most once per request and pages through older chunks from the cache.
 
 ## Cross-server behaviour
 
@@ -841,7 +897,9 @@ accounts get stolen or misused. The kit is built to keep each of those bounded.
   never punish by themselves: `autoAction` is off by default, and when on it needs
   `distinctReporters` different reporters in a window and can only take `auto.permissions`
   actions (no ban). Per-pair, per-reporter and per-target limits cap what one player or a group can
-  file, and a spammer can't tell when they were capped.
+  file, and the reply never says when they were capped. These caps are per account: a group
+  using many alt accounts can still file many reports, push single-reporter reports out of a full
+  queue and fill a target's 20-note cap first (known issue; watch `reports stats` for evictions).
 - **Staff abuse.** Roles with ranks (no upward or self action, also for targets in other servers),
   per-role `maxBanSeconds` and `maxMuteSeconds`, permanent bans behind their own permission,
   per-staff rate limits, every action (and every refused request, bounded) audited with the actor,
@@ -856,7 +914,10 @@ accounts get stolen or misused. The kit is built to keep each of those bounded.
 - **Unfiltered text.** Every free-text field a staff member or player types (report notes,
   announcements, free ban and kick messages, private reasons) is filtered `"public"` at submission
   and only the filtered string is stored or shown; without TextFilter it is refused (notes:
-  dropped). Context and data-view values are numbers, booleans or declared strings keys. Games must
+  dropped). Context and data-view values are numbers, booleans or declared strings keys. **Cells
+  of a tab you register** (`registerTab`) are sent as you return them (strings up to 200
+  characters): they must be numbers, booleans, strings keys or text you already filtered; never
+  put a player-typed name or bio there unfiltered. Games must
   filter "any displayed text that you don't have explicit control over"
   ([Text filtering](https://create.roblox.com/docs/ui/text-filtering)), and "staff only" is no
   exemption. Raw private reasons go only to Roblox's `PrivateReason`. Text passed by trusted code
@@ -873,14 +934,15 @@ accounts get stolen or misused. The kit is built to keep each of those bounded.
 |---|---|
 | A group mass-reports one player | `perPairPerDay`, `perReporterPerHour/Day`, `perTargetPerDay`; `autoAction` off by default; no automatic ban |
 | A player spams reports | the same "thanks" for every outcome, server-side counters, durable `sent` list across servers |
-| False reports fill the queue and push out real ones | at `queue.maxOpen` the lowest-priority report (fewest distinct reporters, oldest) is evicted, so widely reported targets stay |
+| False reports fill the queue and push out real ones | at `queue.maxOpen` the lowest-priority report (fewest distinct reporters, oldest) is evicted, so widely reported targets stay; many alt accounts can still crowd out single-reporter reports (known issue) |
 | A client fakes a staff request | staff check first; a non-staff request is dropped with no reply; Net rate limits |
 | A client replays a row action on a report it wasn't shown | the row id must be one the server sent that staff member for that tab |
 | A client reads the staff list | never replicated; non-staff state has no `staff` key; the panel code isn't sent to them |
 | An exploiter reads the anti-cheat thresholds | put them in `ServerConfig.Moderation.autoSources` (server-only); `config.*` is public |
 | Game code forwards a client request and forgets `by` | `by` is required; `nil` raises an error, so nothing runs with server power by accident |
 | Game code forwards a player's text with `by = "server"` | not filtered (developer text): pass the Player as `by` so the text is filtered |
-| A moderator bans an admin, or themselves | `"outranked"` (live; the rank rule is skipped in Studio) |
+| A moderator bans an admin, or themselves | `"outranked"`; self-action is refused in Studio too (the outranked check is skipped there only for `studioRole`-only targets) |
+| A moderator acts on an admin whose group role hasn't resolved yet | `rankOfChecked` is unknown: `"unknown_rank"`, and reports about them are hidden |
 | A moderator bans an admin who is offline or in another server | `Admin.rankOfUserId` looks the target up; a failed lookup refuses with `"unknown_rank"` |
 | A moderator bans permanently or for a year | `ban.permanent` needed; `maxBanSeconds` (`"too_long_for_role"`) |
 | A helper mutes someone for a week | the role's `maxMuteSeconds` (helper 1 h, moderator 1 day: `"too_long_for_role"`) |
@@ -893,7 +955,7 @@ accounts get stolen or misused. The kit is built to keep each of those bounded.
 | A ban is undone while it is still pending | the unban replaces the pending entry in the same write; retries apply only the latest `seq` |
 | The reported player learns who reported them | reporter ids exist only in staff-only records |
 | Staff type abuse into an announcement, ban or kick message or a private reason | TextFilter `"public"`, or refused |
-| Game data with player text (a pet name) shows up in the panel | context and data-view strings must be declared keys; other strings are dropped |
+| Game data with player text (a pet name) shows up in the panel | context and data-view strings must be declared keys; other strings are dropped. A registered tab's cells are the game's responsibility (filter them) |
 | A ban made in the Creator Hub carries text into `history` | only preset texts are shown; others show `Moderation.history.custom` |
 | A ban message names a person or links a server | presets by default; free text is opt-in, filtered and length-capped; follow Roblox's message rules below |
 | Grant currency used to print money | `data.grant` (owner only by default), amount 1..`grant.max`, currencies from `grant.currencies` (paid currencies only when listed), audited |
@@ -989,14 +1051,14 @@ accounts get stolen or misused. The kit is built to keep each of those bounded.
 | The shared store is down | audit entries stay buffered (at most `audit.bufferMax`, oldest dropped and counted) and retry; pending writes retry; a report submit returns `"failed"` (the reporter still sees "thanks"); at a join an unreadable `pending` index follows `onUnknownStatus` |
 | A sorted map read fails | the index scan tries again next time; a join follows `onUnknownStatus`; the queue reads as empty |
 | A sorted map index entry expires before its work is done | it is renewed while work remains; see known issues in the pending file |
-| A group lookup fails or is over budget | not staff (or the cached role) until the re-check `groupRetrySeconds` later; for a user-id target, the action is refused with `"unknown_rank"` |
+| A group lookup fails or is over budget | not staff (or the cached role) until the re-check `groupRetrySeconds` later; as a target, that player's rank is unknown, so actions on them are refused with `"unknown_rank"` and reports about them are hidden |
 | `ctx.data.messages` is slow or blocked (DataStore outage) | the send runs in its own thread, staff get `"sent"` at once; the action applies when it arrives (or on the next load); a kick older than `kickMaxAgeSeconds` is dropped and audited `"failed"`; a send that fails is audited `"failed"`; duplicates are ignored |
 | Too many messages to one target | over `crossServer.perTargetPerHour` from one server: `"rate_limited"` |
 | TextFilter missing | free ban and kick messages `"invalid"`, staff `privateReason` `"no_filter"`, free panel text and announcements `"no_filter"`; report notes dropped, the report filed |
 | TextFilter refuses or fails a text (too long for `TextFilter.maxLength`, rate limit, policy) | that text is refused (Moderation `"invalid"`, Admin `"failed"` or `"rate_limited"`) or dropped (notes), never stored or shown unfiltered |
 | A caller omits `by` | an error naming the fix (`by = "server"`); nothing runs |
 | An action is refused | audited `"refused"`, at most once per (target, source) for `"system"` or per (staff, action) for staff, per `audit.refusedEverySeconds`; no strike recorded |
-| The audit is read too often | `"rate_limited"` (one read per `audit.readSecondsPerStaff` per staff); otherwise a cached result up to `audit.readCacheSeconds` old |
+| The audit is read too often | `"rate_limited"` (one read per `audit.readSecondsPerStaff` per staff); otherwise a cached result up to `audit.readCacheSeconds` old (plus this server's own newer entries) |
 | The queue is full (`queue.maxOpen`) | the lowest-priority report is evicted; the new one is filed (or dropped if it is the lowest) |
 | Server shutdown | pending writes and the audit flushed within `audit.shutdownSeconds`; a pending ban stays in the index for another server |
 | `history` in Studio | `(false, "unavailable")` |
@@ -1036,9 +1098,40 @@ passed as `harness({ services = { ... } })`; the framework ships no moderation f
   client's state or sent events; reporter ids only with `reports.reporters`; a reported
   moderator's queue doesn't contain the report; notes only through `detail`; `autoAction` off by
   default; the Report screen's view state.
-- Multi-server simulations (outage ban, mute and kick reaching a second server, full ladder,
-  report spam, faked requests, the staff list never in non-staff state) and a bench variant with
-  the three modules at 50 players are a separate step of this release.
+- `AdminHardening.spec.luau`, `ModerationHardening.spec.luau`, `ReportsHardening.spec.luau`,
+  `IntegrationHardening.spec.luau`: `rankOfChecked` (unknown while a lookup failed, never a lookup
+  for a user id), bans-only `bansPerHour`, spectate cleared on leave; bounded audit reads (store
+  updates counted per read), the TTL-only cache, retention on read and on write, the sweep marker,
+  flush races; ladder `key` and `warnKey`; the Reports viewer rule with an unknown rank, the whole
+  queue past 200 entries, ghost and stale entries, claimer-only resolve; and, with the real Admin
+  and a failing `GroupService` fake, unknown ranks failing closed in Moderation and Reports and the
+  sender's role caps on an absent-target punish.
+- `Integration.spec.luau`, `ModerationSim.spec.luau` (multi-server simulations: outage ban, mute
+  and kick reaching a second server, full ladder, report spam, faked requests, the staff list never
+  in non-staff state) and a bench variant with the three modules at 50 players
+  (`tests/bench/ModerationBench.luau`).
+
+**From a game's own specs.** The fakes are plain Luau and work from a game: in a single-game
+project the path is `studwork/packages/kits/moderation/tests/Fakes.luau` (a games repo:
+`roblox-core/packages/...`), relative to the project root where `tools/test` runs. luau-lsp
+resolves string requires relative to the file and reports "Unknown require", so require it as
+`(require :: any)(...)` in a `--!strict` spec. Kit action ids are lowercase (`"submit"`, `"run"`,
+`"fetch"`, `"panelOpen"`) when you call `h:action`.
+
+A game whose `ServerConfig.Admin.groups` is set needs a `GroupService` in its `Boot.spec.luau`:
+the sim has none, so the role lookup fails and `bootWarnings` is not empty. Pass the fake through
+`bootGame`'s `services` option (forwarded to the sim server like the harness's):
+
+```lua
+local StudWork = require(game:GetService("ReplicatedStorage"):WaitForChild("Framework"))
+local F = StudWork.test.sim
+local Fakes = (require :: any)("studwork/packages/kits/moderation/tests/Fakes.luau")
+
+local r = F.bootGame("default.project.json", { services = { GroupService = Fakes.groupService() } })
+expect(r.bootWarnings).toEqual({})
+```
+
+Add `Admin`, `Moderation` and `Reports` to the spec's expected module list as well.
 
 ## Not verifiable offline
 

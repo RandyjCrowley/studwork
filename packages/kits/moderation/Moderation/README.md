@@ -18,4 +18,4 @@ delivery, joins, ticks), `server/Actor.luau` (the required `by`), `server/Check.
 directory, per-target index, reads, retention sweep), `server/Pending.luau` (pending bans and
 unbans: seq, lease, backoff), `server/Chat.luau` (TextSource and voice mute), `server/Panel.luau`
 (Admin actions, Audit tab, audit sink), `server/Console.luau`, `client/init.luau`. Specs:
-`packages/kits/moderation/tests/Moderation.spec.luau`.
+`packages/kits/moderation/tests/Moderation.spec.luau`, `ModerationHardening.spec.luau`.

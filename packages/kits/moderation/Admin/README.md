@@ -12,8 +12,8 @@ defaults, strings, exported types), `server/` (server part), `client/` (tiny: `i
 
 Design and API: [docs/framework/kits/moderation.md](../../../../docs/framework/kits/moderation.md#admin).
 
-Files: `server/init.luau` (the part: roles, `can`/`allow`/`rankOfUserId`/`limitsOf`, extensions,
-the Run/Fetch/PanelOpen requests, built-in actions, replication, panel delivery, console),
+Files: `server/init.luau` (the part: roles, `can`/`allow`/`rankOfUserId`/`rankOfChecked`/`limitsOf`,
+extensions, the `run`/`fetch`/`panelOpen` actions, built-in actions, replication, panel delivery, console),
 `server/Check.luau` (config, ActionDef and TabDef checks), `server/Panel/init.luau` (the React
 panel, cloned into staff PlayerGuis only) and `server/Panel/State.luau` (its pure view state),
 `client/init.luau`. Specs: `packages/kits/moderation/tests/Admin*.spec.luau`.

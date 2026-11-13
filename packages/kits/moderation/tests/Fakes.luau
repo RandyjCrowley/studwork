@@ -6,6 +6,10 @@
 	                                       TextChatService = Fakes.textChatService() }, ... })
 	MessagingService is NOT faked: cross-server delivery goes through ctx.data.messages (the harness
 	memory store / the sim).
+	From a game's specs (docs/framework/kits/moderation.md "Tests (mocked)"): require
+	  (require :: any)("studwork/packages/kits/moderation/tests/Fakes.luau")   -- single-game project
+	and pass GroupService to a Boot.spec as
+	  StudWork.test.sim.bootGame("default.project.json", { services = { GroupService = Fakes.groupService() } })
 
 	Fakes.players(opts?)  ctx.services.get("Players")
 	  opts = { bans = { [userId] = { Duration, DisplayReason, PrivateReason, StartTime } }?,

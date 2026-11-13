@@ -22,7 +22,7 @@
 	                                                    declared strings keys only, capped at maxBytes
 
 	A record (the value of r/t/<userId>) = { id, at, lastAt, target, targetName, category, reporters,
-	reporterAt, count, distinct, notes, server, placeVersion, context?, status, claimedBy?, day,
+	reporterAt, count, distinct, notes, server, placeVersion, context?, targetRank?, status, claimedBy?, day,
 	dayCount, autoAt? }. `reporters` and `reporterAt` are parallel lists (latest report per reporter).
 ]]
 
@@ -120,6 +120,8 @@ export type Input = {
 	server: string,
 	placeVersion: number,
 	context: { [string]: any }?,
+	-- (Addendum G) the target's staff rank when known at report time (the viewer rule's fallback)
+	targetRank: number?,
 }
 
 export type MergeOpts = {
@@ -153,6 +155,7 @@ local function fresh(input: Input): any
 		server = input.server,
 		placeVersion = input.placeVersion,
 		context = input.context,
+		targetRank = input.targetRank,
 		status = "open",
 		day = Record.day(input.now),
 		dayCount = 1,
@@ -175,9 +178,21 @@ function Record.merge(old: any, input: Input, opts: MergeOpts): (any, string)
 		return old, "target_day"
 	end
 	local new = table.clone(old)
-	new.reporters = copyList(old.reporters)
-	new.reporterAt = copyList(old.reporterAt)
+	new.reporters = {}
+	new.reporterAt = {}
+	-- (Addendum G) reporter ids older than staleSeconds are dropped on every write
+	local oldReporters, oldAt = copyList(old.reporters), copyList(old.reporterAt)
+	for i, id in oldReporters do
+		local at = oldAt[i]
+		if type(at) == "number" and input.now - at < opts.staleSeconds then
+			table.insert(new.reporters, id)
+			table.insert(new.reporterAt, at)
+		end
+	end
 	new.notes = copyList(old.notes)
+	if type(input.targetRank) == "number" then
+		new.targetRank = input.targetRank
+	end
 	local index = table.find(new.reporters, input.reporter)
 	if index ~= nil then
 		new.reporterAt[index] = input.now
@@ -231,6 +246,7 @@ function Record.summary(rec: any): any
 		distinct = rec.distinct,
 		status = rec.status,
 		claimedBy = rec.claimedBy,
+		targetRank = rec.targetRank,
 	}
 end
 

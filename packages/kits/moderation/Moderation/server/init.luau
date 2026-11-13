@@ -68,7 +68,16 @@ local APPLIED = { done = true, sent = true, banned = true, pending = true }
 
 -- counted: Admin already counted this staff request through Admin.allow (its Fetch of the Audit
 -- tab, design §11): permit checks the permission only, so one click counts once
-type Act = { kind: string, by: any, userId: number, player: any?, remote: boolean?, counted: boolean? }
+type Act = {
+	kind: string,
+	by: any,
+	userId: number,
+	player: any?,
+	remote: boolean?,
+	counted: boolean?,
+	-- (Addendum G) a delivered punish: the sender's role caps, enforced where the step runs
+	caps: { maxBanSeconds: number?, maxMuteSeconds: number? }?,
+}
 
 function Server.new(opts: any?): any
 	local o = opts or {}
@@ -249,7 +258,7 @@ function Server.new(opts: any?): any
 		reason: string,
 		extra: any?
 	): (boolean, string)
-		if act.kind == "system" or (act.kind == "staff" and not act.remote) then
+		if act.kind == "system" or (act.kind == "staff" and (not act.remote or act.caps ~= nil)) then
 			local source = if extra then extra.source else nil
 			-- system: once per (target, source); staff (Addendum E): once per (staff, action)
 			local k = if act.kind == "system"
@@ -302,7 +311,8 @@ function Server.new(opts: any?): any
 			return ok and yes == true, if ok and yes == true then nil else "no_permission"
 		end
 		if adminOn() then
-			local ok, allowed, reason = pcall(ctx.deps[Admin].allow, act.player, perm)
+			-- (Addendum G) the action rides along: only a ban counts toward Admin's bansPerHour
+			local ok, allowed, reason = pcall(ctx.deps[Admin].allow, act.player, perm, action)
 			if ok and allowed == true then
 				return true, nil
 			end
@@ -353,7 +363,10 @@ function Server.new(opts: any?): any
 			mine = if okMine and type(mine) == "number" then mine else 0
 			local theirs: number
 			if here ~= nil then
-				local ok, r = pcall(A.rankOf, here)
+				-- (Addendum G H1) a target whose role isn't resolved yet (lookup in flight, failed or
+				-- over budget) is unknown, never "not staff": refuse
+				local checked = if type(A.rankOfChecked) == "function" then A.rankOfChecked else A.rankOf
+				local ok, r = pcall(checked, here)
 				if not ok or type(r) ~= "number" then
 					return false, "unknown_rank"
 				end
@@ -379,7 +392,16 @@ function Server.new(opts: any?): any
 
 	-- a role's maxBanSeconds / maxMuteSeconds, when Admin offers them (Admin.limitsOf(staff))
 	local function roleLimit(act: Act, field: string): number?
-		if act.kind ~= "staff" or act.remote or not adminOn() then
+		if act.kind ~= "staff" then
+			return nil
+		end
+		if act.remote then
+			-- (Addendum G) a punish delivered from another server carries the sender's caps
+			local caps = act.caps
+			local v = if caps ~= nil then (caps :: any)[field] else nil
+			return if type(v) == "number" then v else nil
+		end
+		if not adminOn() then
 			return nil
 		end
 		local fn = ctx.deps[Admin].limitsOf
@@ -836,16 +858,26 @@ function Server.new(opts: any?): any
 		return sendTo(act, uid, { kind = "warn", key = key }, fields)
 	end
 
-	local function stepKey(action: string, offense: string): string
+	-- the message key of one ladder step: the step's own `key` (Addendum G), then for a warn the
+	-- offence's `warnKey`, then the action's first preset (a ban: the offence's displayKey)
+	local function stepKey(step: any, offense: string): string
 		local c = cfg()
+		local action = step.action
+		local def = c.offenses[offense]
+		if type(step.key) == "string" then
+			return step.key
+		end
 		if action == "warn" then
+			if def ~= nil and type(def.warnKey) == "string" then
+				return def.warnKey
+			end
 			return c.warn.presetKeys[1] or "Moderation.warn.rules"
 		elseif action == "mute" then
 			return c.mute.presetKeys[1] or "Moderation.mute.generic"
 		elseif action == "kick" then
 			return c.kick.presetKeys[1] or "Moderation.kick.generic"
 		end
-		return c.offenses[offense].displayKey or c.ban.defaultDisplayKey
+		return (if def ~= nil then def.displayKey else nil) or c.ban.defaultDisplayKey
 	end
 
 	-- one ladder step against a target (here or not); (ok, status)
@@ -858,7 +890,7 @@ function Server.new(opts: any?): any
 		x: any
 	): (boolean, string)
 		local action = step.action
-		local key = stepKey(action, offense)
+		local key = stepKey(step, offense)
 		if action == "warn" then
 			return warnImpl(act, uid, here, key, x)
 		elseif action == "mute" then
@@ -922,10 +954,25 @@ function Server.new(opts: any?): any
 				return false, reason :: string, nil
 			end
 		end
+		-- (Addendum G) the sender's role caps ride with the punish and are enforced on delivery
+		local caps: any = nil
+		if act.kind == "staff" and adminOn() and type(ctx.deps[Admin].limitsOf) == "function" then
+			local okCaps, limits = pcall(ctx.deps[Admin].limitsOf, act.player)
+			if okCaps and type(limits) == "table" then
+				caps = {
+					maxBanSeconds = if type(limits.maxBanSeconds) == "number"
+						then limits.maxBanSeconds
+						else nil,
+					maxMuteSeconds = if type(limits.maxMuteSeconds) == "number"
+						then limits.maxMuteSeconds
+						else nil,
+				}
+			end
+		end
 		local ok, status = sendTo(
 			act,
 			uid,
-			{ kind = "punish", offense = offense, source = x.source, details = x.details },
+			{ kind = "punish", offense = offense, source = x.source, details = x.details, caps = caps },
 			{ action = "punish", target = uid, offense = offense, source = x.source, details = x.details }
 		)
 		return ok, status, if ok then status else nil
@@ -954,6 +1001,13 @@ function Server.new(opts: any?): any
 			userId = if type(payload.by) == "number" then payload.by else 0,
 			remote = true,
 		}
+		if remote.kind == "staff" and type(payload.caps) == "table" then
+			local c = payload.caps
+			remote.caps = {
+				maxBanSeconds = if type(c.maxBanSeconds) == "number" then c.maxBanSeconds else nil,
+				maxMuteSeconds = if type(c.maxMuteSeconds) == "number" then c.maxMuteSeconds else nil,
+			}
+		end
 		local stale = type(payload.at) ~= "number" or t - payload.at > cfg().crossServer.kickMaxAgeSeconds
 		local dup = false
 		local step: any = nil
@@ -1403,15 +1457,15 @@ function Server.new(opts: any?): any
 		return true
 	end
 
-	local function auditQuery(act: Act, q: any): (boolean, any)
+	local function auditQuery(act: Act, q: any): (boolean, any, boolean?, boolean?)
 		if act.kind == "system" then
-			return false, "no_permission"
+			return false, "no_permission", nil, nil
 		end
 		local viewer: any = nil
 		if act.kind == "staff" then
 			local ok, reason = permit(act, "audit", "audit.read")
 			if not ok then
-				return false, reason
+				return false, reason, nil, nil
 			end
 			viewer = act.userId
 		end
@@ -1433,7 +1487,17 @@ function Server.new(opts: any?): any
 		if not Util.isCount(limit) or limit > cfg().panel.auditMaxRows then
 			return false, "invalid"
 		end
-		return auditQuery(act, { target = target, day = day, limit = limit })
+		-- (Addendum G H2) a day read is paged: page n = the next audit.chunksPerRead chunks, newest
+		-- first; the third value says older chunks exist
+		local page = opts2.page or 1
+		if not Util.isCount(page) then
+			return false, "invalid"
+		end
+		local ok, list, more = auditQuery(act, { target = target, day = day, limit = limit, page = page })
+		if not ok then
+			return false, list
+		end
+		return true, list, more == true
 	end
 
 	-- (L20) an audit entry from another kit module; whitelisted actions only

@@ -135,6 +135,9 @@ function Server.new(): any
 	local recent: { { userId: number, name: string, at: number } } = {}
 	local stats: { [string]: number } = {}
 	local map: any = nil
+	-- the target's rank stored with its report (Addendum G): the viewer rule's fallback when Admin
+	-- doesn't know the rank without a group lookup
+	local storedRank: { [number]: number } = {}
 	-- the maxOpen count cache (M15)
 	local cachedCount, createdSince, scannedAt = 0, 0, nil :: number?
 
@@ -223,7 +226,30 @@ function Server.new(): any
 		return fallbackAdmin(by)
 	end
 
-	-- function(targetUserId) -> visible to this viewer (B6). May yield (Admin.rankOfUserId).
+	-- a target's rank when Admin knows it without spending a group lookup (Admin.rankOfChecked), else
+	-- the rank stored with the report; nil = unknown (Addendum G: the viewer rule fails closed)
+	local function knownRank(target: number): number?
+		local A = ctx.deps[Admin]
+		local checked = A.rankOfChecked
+		if type(checked) ~= "function" then
+			-- an Admin without rankOfChecked (an older or a fake one): its own answers
+			local player = online[target]
+			if player ~= nil then
+				local ok, r = pcall(A.rankOf, player)
+				return if ok and type(r) == "number" then r else nil
+			end
+			local ok, known, r = pcall(A.rankOfUserId, target)
+			return if ok and known == true and type(r) == "number" then r else nil
+		end
+		local ok, r = pcall(checked, online[target] or target)
+		if ok and type(r) == "number" then
+			return r
+		end
+		return storedRank[target]
+	end
+
+	-- function(targetUserId) -> visible to this viewer (B6). Never spends a group lookup: Admin's
+	-- in-server and cached ranks only, then the rank stored with the report; unknown = hidden.
 	local function viewerFilter(by: any, kind: string): (number) -> boolean
 		if kind ~= "staff" then
 			return function(_target: number): boolean
@@ -242,14 +268,7 @@ function Server.new(): any
 				end
 				local rank = ranks[target]
 				if rank == nil then
-					local player = online[target]
-					if player ~= nil then
-						local ok, r = pcall(A.rankOf, player)
-						rank = if ok and type(r) == "number" then r else math.huge
-					else
-						local ok, known, r = pcall(A.rankOfUserId, target)
-						rank = if ok and known == true and type(r) == "number" then r else math.huge
-					end
+					rank = knownRank(target) or math.huge
 					ranks[target] = rank
 				end
 				local r = rank :: number
@@ -268,6 +287,9 @@ function Server.new(): any
 
 	local function writeIndex(rec: any)
 		local summary = Record.summary(rec)
+		if type(rec.targetRank) == "number" then
+			storedRank[rec.target] = rec.targetRank
+		end
 		local sortKey = Record.sortKey(rec)
 		local ok, why = map.update(
 			tostring(math.floor(rec.target)),
@@ -289,11 +311,33 @@ function Server.new(): any
 		end
 	end
 
-	-- one per-target record (an update that returns what it read; an absent key stays absent)
+	local function isStale(rec: any): boolean
+		return type(rec) == "table" and (type(rec.lastAt) ~= "number" or ctx.now() - rec.lastAt >= expiry())
+	end
+
+	-- one per-target record (an update that returns what it read; an absent key stays absent). A
+	-- record older than queue.indexExpiryDays is closed (Addendum G): the read deletes it, reporter
+	-- ids and all, and answers nil.
 	local function readRecord(target: number): (boolean, any)
-		return ctx.data.shared.update(key(target), function(old: any): any
+		local ok, rec = ctx.data.shared.update(key(target), function(old: any): any
+			if isStale(old) then
+				return nil
+			end
 			return old
 		end)
+		return ok, if isStale(rec) then nil else rec
+	end
+
+	-- (Addendum G) the store has no open record for `target`: drop its index entry when that entry
+	-- still names `reportId` (or any id when reportId is nil), so a ghost left by a submit/resolve
+	-- race doesn't stay in the queue
+	local function dropGhost(target: number, reportId: string?)
+		local name = tostring(math.floor(target))
+		local ok, value = map.get(name)
+		if ok and type(value) == "table" and (reportId == nil or value.id == reportId) then
+			removeIndex(target)
+			count("ghost_removed")
+		end
 	end
 
 	-- every index entry, lowest priority first (bounded by maxOpen + one page)
@@ -527,6 +571,16 @@ function Server.new(): any
 		end
 
 		local clean = filterNote(reporter, note)
+		-- (Addendum G) the target's rank when Admin knows it now (never a group lookup): stored with
+		-- the report as the viewer rule's fallback
+		local targetRank: number? = nil
+		if adminOn then
+			local checked = ctx.deps[Admin].rankOfChecked
+			if type(checked) == "function" then
+				local okRank, r = pcall(checked, targetPlayer or targetUserId)
+				targetRank = if okRank and type(r) == "number" then r else nil
+			end
+		end
 		local input: Record.Input = {
 			reporter = reporter.UserId,
 			target = targetUserId,
@@ -537,6 +591,7 @@ function Server.new(): any
 			server = serverId(),
 			placeVersion = placeVersion(),
 			context = buildContext(targetUserId, targetPlayer),
+			targetRank = targetRank,
 		}
 		local opts = {
 			perTargetPerDay = cfg.limits.perTargetPerDay,
@@ -570,7 +625,11 @@ function Server.new(): any
 			return false, "target_day"
 		end
 		count(outcome)
-		writeIndex(stored)
+		-- (Addendum G) index only a record this update returned open; a resolve that lands between this
+		-- update and the index write is caught on read (dropGhost)
+		if stored.status == "open" or stored.status == "claimed" then
+			writeIndex(stored)
+		end
 		if outcome == "created" then
 			createdSince += 1
 			enforceMax()
@@ -589,27 +648,42 @@ function Server.new(): any
 		return true, nil
 	end
 
-	-- the index summaries this viewer may see, highest priority first
+	-- the index summaries this viewer may see, highest priority first. Pages through the whole index
+	-- (Addendum G), at most queue.maxOpen + one page of entries read.
 	local function listQueue(by: any, kind: string, status: string?, limit: number): { any }
 		local visible = viewerFilter(by, kind)
-		local ok, page = map.range("desc", PAGE)
 		local out = {}
-		if not ok or type(page) ~= "table" then
-			return out
-		end
-		for _, item in page do
-			local s = item.value
-			if
-				type(s) == "table"
-				and type(s.target) == "number"
-				and (status == nil or s.status == status)
-				and visible(s.target)
-			then
-				table.insert(out, table.clone(s))
-				if #out >= limit then
-					break
+		local upper: any = nil
+		local read = 0
+		local bound = ctx.config.queue.maxOpen + PAGE
+		while #out < limit and read < bound do
+			local ok, page = map.range("desc", PAGE, nil, upper)
+			if not ok or type(page) ~= "table" then
+				return out
+			end
+			read += #page
+			for _, item in page do
+				local s = item.value
+				if type(s) == "table" and type(s.target) == "number" and type(s.targetRank) == "number" then
+					storedRank[s.target] = s.targetRank
+				end
+				if
+					type(s) == "table"
+					and type(s.target) == "number"
+					and (status == nil or s.status == status)
+					and visible(s.target)
+				then
+					table.insert(out, table.clone(s))
+					if #out >= limit then
+						break
+					end
 				end
 			end
+			if #page < PAGE then
+				break
+			end
+			local last = page[#page]
+			upper = { key = last.key, sortKey = last.sortKey }
 		end
 		return out
 	end
@@ -625,7 +699,7 @@ function Server.new(): any
 			if type(opts.limit) ~= "number" or opts.limit ~= opts.limit then
 				return false, "invalid"
 			end
-			limit = math.clamp(math.floor(opts.limit), 1, PAGE)
+			limit = math.clamp(math.floor(opts.limit), 1, math.max(PAGE, ctx.config.queue.maxOpen))
 		end
 		local ok, why = permit(by, kind, "reports.read")
 		if not ok then
@@ -652,7 +726,11 @@ function Server.new(): any
 		if not okRead then
 			return false, "failed"
 		end
-		if type(rec) ~= "table" or rec.id ~= reportId then
+		if type(rec) ~= "table" then
+			dropGhost(target, reportId)
+			return false, "not_found"
+		end
+		if rec.id ~= reportId then
 			return false, "not_found"
 		end
 		return true, Record.forViewer(rec, seesReporters(by, kind))
@@ -673,9 +751,19 @@ function Server.new(): any
 		end
 		local me = Actor.userId(by)
 		local result = "not_found"
+		local missing = false
 		local okWrite, stored = ctx.data.shared.update(key(target), function(old: any): any
 			result = "not_found"
-			if type(old) ~= "table" or old.id ~= reportId then
+			missing = false
+			if isStale(old) then
+				missing = true
+				return nil -- closed (Addendum G): reporter ids dropped
+			end
+			if type(old) ~= "table" then
+				missing = true
+				return old
+			end
+			if old.id ~= reportId then
 				return old
 			end
 			if old.claimedBy ~= nil and old.claimedBy ~= me and kind == "staff" then
@@ -690,6 +778,9 @@ function Server.new(): any
 		end)
 		if not okWrite then
 			return false, "failed"
+		end
+		if missing then
+			dropGhost(target, reportId)
 		end
 		if result ~= "ok" then
 			return false, result
@@ -720,20 +811,56 @@ function Server.new(): any
 		if not viewerFilter(by, kind)(target) then
 			return false, "not_found"
 		end
-		local found = false
-		local okWrite = ctx.data.shared.update(key(target), function(old: any): any
-			found = false
-			if type(old) == "table" and old.id == reportId then
-				found = true
+		-- (Addendum G) a report claimed by another staff member is resolved only by that claimer or a
+		-- higher rank (trusted actors always)
+		local me = Actor.userId(by)
+		local mayOverride: number? = nil
+		local function attempt(): (boolean, string, number?)
+			local result, missing, claimer = "not_found", false, nil
+			local okWrite = ctx.data.shared.update(key(target), function(old: any): any
+				result, missing, claimer = "not_found", false, nil
+				if isStale(old) then
+					missing = true
+					return nil
+				end
+				if type(old) ~= "table" then
+					missing = true
+					return old
+				end
+				if old.id ~= reportId then
+					return old
+				end
+				if
+					kind == "staff"
+					and old.claimedBy ~= nil
+					and old.claimedBy ~= me
+					and old.claimedBy ~= mayOverride
+				then
+					result, claimer = "claimed", old.claimedBy
+					return old
+				end
+				result = "ok"
 				return nil
+			end)
+			if not okWrite then
+				return false, "failed", nil
 			end
-			return old
-		end)
-		if not okWrite then
-			return false, "failed"
+			if missing then
+				dropGhost(target, reportId)
+			end
+			return result == "ok", result, claimer
 		end
-		if not found then
-			return false, "not_found"
+		local done, result, claimer = attempt()
+		if not done and result == "claimed" and adminOn and type(claimer) == "number" then
+			local okMine, mine = pcall(ctx.deps[Admin].rankOf, by)
+			local theirs = knownRank(claimer)
+			if okMine and type(mine) == "number" and theirs ~= nil and mine > theirs then
+				mayOverride = claimer
+				done, result = attempt()
+			end
+		end
+		if not done then
+			return false, result
 		end
 		removeIndex(target)
 		audit("report_resolved", target, by, "Reports.resolution." .. resolution, note)
@@ -809,8 +936,12 @@ function Server.new(): any
 		if not okRead or canRead ~= true then
 			return { rows = {}, columns = columns }
 		end
-		local p = if type(page) == "number" and page == page then math.clamp(math.floor(page), 1, 10) else 1
-		local all = listQueue(staff, "staff", nil, math.min(PAGE, p * TAB_ROWS))
+		-- (Addendum G) every page of the queue, up to queue.maxOpen reports
+		local pages = math.max(1, math.ceil(ctx.config.queue.maxOpen / TAB_ROWS))
+		local p = if type(page) == "number" and page == page
+			then math.clamp(math.floor(page), 1, pages)
+			else 1
+		local all = listQueue(staff, "staff", nil, p * TAB_ROWS)
 		local rows = {}
 		local details = 0
 		for i = (p - 1) * TAB_ROWS + 1, math.min(#all, p * TAB_ROWS) do
