@@ -18,6 +18,7 @@
 
 local CF = require(script.Parent.CF)
 local Jump = require(script.Parent.Jump)
+local CastCache = require(script.Parent.CastCache)
 
 export type CF = CF.CF
 export type HumanoidFacts = {
@@ -154,6 +155,38 @@ function World.live(): World?
 	local Players: any = services.Players
 	local CollectionService: any = services.CollectionService
 
+	-- The landing probe's casts: one RaycastParams per option set and an event-driven character exclude list,
+	-- the same CastCache as Movement's adapter (a byte-identical copy; tests/SharedCopies.spec.luau).
+	local function connection(signal: any, fn: (any) -> ()): () -> ()
+		local c = signal:Connect(fn)
+		return function()
+			c:Disconnect()
+		end
+	end
+	local casts = CastCache.new({
+		newParams = function(): any
+			return (RaycastParams :: any).new()
+		end,
+		excludeFilter = function(): any
+			return (Enum :: any).RaycastFilterType.Exclude
+		end,
+		getPlayers = function(): { any }
+			return Players:GetPlayers()
+		end,
+		playerAdded = function(fn: (any) -> ()): () -> ()
+			return connection(Players.PlayerAdded, fn)
+		end,
+		playerRemoving = function(fn: (any) -> ()): () -> ()
+			return connection(Players.PlayerRemoving, fn)
+		end,
+		characterAdded = function(player: any, fn: (any) -> ()): () -> ()
+			return connection(player.CharacterAdded, fn)
+		end,
+		characterRemoving = function(player: any, fn: (any) -> ()): () -> ()
+			return connection(player.CharacterRemoving, fn)
+		end,
+	})
+
 	return {
 		clock = os.clock,
 		players = function(): { Player }
@@ -198,27 +231,8 @@ function World.live(): World?
 			return Workspace.FallenPartsDestroyHeight
 		end,
 		cast = function(origin: vector, dir: vector, opts: CastOpts): Hit?
-			-- Carry casts only on a tick where a carried object goes lower (the hard-landing ground probe), so a fresh
-			-- RaycastParams per call is cheap enough; ignoreCharacters excludes every player's current character.
-			local params = (RaycastParams :: any).new()
-			params.FilterType = (Enum :: any).RaycastFilterType.Exclude
-			local exclude: { any } = if opts.exclude ~= nil then table.clone(opts.exclude) else {}
-			if opts.ignoreCharacters then
-				for _, player in Players:GetPlayers() do
-					local character = charOf(player)
-					if character ~= nil then
-						table.insert(exclude, character)
-					end
-				end
-			end
-			params.FilterDescendantsInstances = exclude
-			if opts.respectCanCollide then
-				params.RespectCanCollide = true
-			end
-			if opts.collisionGroup ~= nil then
-				params.CollisionGroup = opts.collisionGroup
-			end
-			local result = Workspace:Raycast(toVector3(origin), toVector3(dir), params)
+			-- the hard-landing ground probe (a tick where a carried object goes lower), through the cached params
+			local result = Workspace:Raycast(toVector3(origin), toVector3(dir), casts.params(opts))
 			if result == nil then
 				return nil
 			end
