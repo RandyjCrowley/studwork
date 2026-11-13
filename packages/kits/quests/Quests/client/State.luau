@@ -17,6 +17,9 @@
 	  State.pinned(views, pinMax) -> { QuestView } the pinned, unfinished quests, in pin order
 	  State.snapshot(views) -> { [key]: { status, claims } }
 	  State.transitions(prev, next) -> (completed, claimed)   ids; nothing when prev is nil (first state)
+	  State.tabOf(view) -> string                  the tab a view belongs to
+	  State.titleKey(cfg, id) -> string            the quest's title key
+	  State.progressOf(view) -> (value, target, ratio)   every objective as one bar
 	  State.resetsIn(endsAt, now) -> number        seconds, never negative
 	  State.duration(seconds) -> string            "h:mm"
 	  State.tabEndsAt(views, tab) -> number?       the earliest endsAt of the tab's slot quests
@@ -251,6 +254,8 @@ local function tabOf(view: View): string
 	return TAB_OF_KIND[view.kind] or "chain"
 end
 
+State.tabOf = tabOf
+
 function State.tabsOf(views: { View }): { string }
 	local has: { [string]: boolean } = {}
 	for _, v in views do
@@ -367,6 +372,25 @@ function State.transitions(prev: any, nextSnap: any): ({ string }, { string })
 	table.sort(completed)
 	table.sort(claimed)
 	return completed, claimed
+end
+
+-- The quest's title key (the config's, else "Quests.quest.<id>").
+function State.titleKey(cfg: any, id: string): string
+	local def = questDef(cfg, id)
+	return if def ~= nil and type(def.title) == "string" then def.title else TITLE_PREFIX .. id
+end
+
+-- All objectives of a quest as one bar: (value, target, ratio 0..1).
+function State.progressOf(view: View): (number, number, number)
+	local value, target = 0, 0
+	for _, o in view.objectives do
+		value += o.value
+		target += o.target
+	end
+	if view.status == "complete" or view.status == "claimed" then
+		value = target
+	end
+	return value, target, if target > 0 then math.min(1, value / target) else 0
 end
 
 function State.resetsIn(endsAt: any, now: number): number
