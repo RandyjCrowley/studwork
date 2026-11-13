@@ -190,16 +190,23 @@ the window at some tick cost.
 until that lands the page's claim of a warning is not yet true). Quests' per-quest `funnel` is not
 checked. The kit page says to list every step.
 
-### O21. Quests tick cost in the worst-case bench is over the v1.7.0 budget
+### O21. Quests tick cost in the worst-case bench is over the v1.7.0 budget (accepted for v1.8.0)
 
-`tools/bench` variant `KITS-QUESTS` (KITS-ALL plus Quests and Goals, 50 players each progressing all
-10 active quests every bench tick, `replicateSeconds = 1`) measures ~1.42 ms per tick against
-KITS-ALL's ~0.90 (budget 1.128). About 0.24 ms is the floor of having the modules loaded: the framework
-re-snapshots every module's replicated state each tick (~0.10), folds (~0.09) and `progress` (~0.05);
-the rest is the live-progress sends at a 1 s cadence. A real game rarely moves every quest every
-second. Games under load can raise `replicateSeconds` (3: ~1.23 ms; 5 with `foldSeconds = 120`:
-~1.14). Follow-up (framework): reuse unchanged per-module replication snapshots and wire copies of
-frozen subtrees in `ctx.replicate.set`; both would cut every module's cost, not only Quests'.
+**Accepted for v1.8.0.** `tools/bench` variant `KITS-QUESTS` is a stress case: KITS-ALL plus Quests and
+Goals, 50 players each progressing all 10 active quests every bench tick (one `progress` call per
+player per tick on a key shared by all 10 quests: 500 quest updates per tick), `replicateSeconds = 1`. It measures ~1.34 ms per tick against KITS-ALL's ~0.85 (budget 1.128).
+The bench without the kit (KITS-ALL) is unaffected and stays within its budget. A real game rarely moves
+every quest of every player every tick. About 0.24 ms is the floor of having the modules loaded: the
+framework re-snapshots every module's replicated state each tick (~0.10), folds (~0.09) and `progress`
+(~0.05); the rest is the live-progress sends at a 1 s cadence. The default stays `replicateSeconds = 1`
+so progress feels live; busy games can raise it to 3 (~1.23 ms) or 5 (~1.14 ms, with
+`foldSeconds = 120`).
+
+**Follow-up for v1.8.1 (framework):** the replication step clones each player's wrapper tables every tick
+(`packages/framework/server/Replication/init.luau`, around line 139: the merged `extra` table in
+`moduleState`, and line 160: the framework table in `build`) and re-copies any module whose data
+changed. Reusing unchanged wrappers and copying only what changed makes every module cheaper, not
+only Quests.
 
 ### O16. One reset time for every player
 

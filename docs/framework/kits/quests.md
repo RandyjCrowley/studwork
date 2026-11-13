@@ -697,6 +697,8 @@ So 50 players with 10 active quests progressed every tick cost: one table write 
 at most one `extra.prog` string per player per `replicateSeconds`, and one fold tx per player per
 `foldSeconds`.
 
+Tradeoff: `replicateSeconds` 1 / 3 / 5 costs about 1.34 / 1.23 / 1.14 ms per tick in the 50-player stress bench (`KITS-QUESTS`, the 5 s figure with `foldSeconds = 120`; known issue O21).
+
 ## Client part and UI
 
 `StudWork.use(Quests)` on the client:
