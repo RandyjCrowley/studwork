@@ -133,4 +133,32 @@ describe("Goals setNext", function()
 		end
 		expect(G.extraGoal(h, p)).toBe(first) -- the same table: never re-sent
 	end)
+
+	it("the flag off then on: the provider runs again for a finished player (no stale pointer)", function()
+		local h = G.boot({
+			chain = CHAIN,
+			goals = { flag = "g" },
+			flags = { g = { default = true } },
+			isStudio = true,
+		})
+		local goals = h:use(Goals)
+		local answer = "game.next.a"
+		goals.setNext(function()
+			return { text = answer }
+		end)
+		local p = finished(h, 8)
+		expect(goals.current(p).text).toBe("game.next.a")
+		h:use(Economy).grant(p, 5, "test") -- schedules a provider run in a wheel slot
+		h:tick(1)
+		h:console("flags set g false")
+		h:tick(10) -- the slot passes while off
+		h:console("flags set g true")
+		answer = "game.next.b"
+		for _ = 1, 5 do
+			h:use(Economy).grant(p, 5, "test")
+			h:tick(3)
+		end
+		h:tick(20)
+		expect(goals.current(p).text).toBe("game.next.b")
+	end)
 end)

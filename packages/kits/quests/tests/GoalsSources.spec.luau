@@ -175,6 +175,31 @@ describe("Goals sources", function()
 		end
 	)
 
+	it(
+		"a leaderboardRank objective is done at rank <= target (lower is better), not rank >= target",
+		function()
+			local rank = { kind = "threshold", source = "leaderboardRank", target = 10 }
+			local states = { q1 = { status = "active", values = { 50 }, objective = rank } }
+			local fake = G.fakeQuests(states)
+			local h = G.boot({
+				modules = { Quests, Goals },
+				servers = { Quests = fake },
+				chain = { goal("rank", { quest = "q1", objective = 1 }) },
+			})
+			local p = h:addPlayer({ userId = 9 })
+			h:tick(1)
+			expect(h:use(Goals).current(p).id).toBe("rank") -- rank 50 is worse than 10: not done
+			states.q1.values = { 0 } -- unranked
+			fake.fired.Progressed:Fire(p, { "q1" })
+			h:tick(1)
+			expect(h:use(Goals).current(p).id).toBe("rank")
+			states.q1.values = { 7 }
+			fake.fired.Progressed:Fire(p, { "q1" })
+			h:tick(1)
+			expect(h:use(Goals).current(p)).toBeNil() -- rank 7 <= 10
+		end
+	)
+
 	it("quest checks while Quests is off are a boot error; Goals alone boots", function()
 		local _, err = StudWork.test.boot({
 			modules = { Goals },
