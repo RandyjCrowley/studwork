@@ -17,6 +17,39 @@ local stats = {
 	unknownMeshParts = 0,
 	lowDetail = false,
 }
+local function effectsOf(model: Instance): { any }
+	local effects = {}
+	for _, node in model:GetDescendants() do
+		if
+			node:IsA("ParticleEmitter")
+			or node:IsA("Trail")
+			or node:IsA("Beam")
+			or node:IsA("Light")
+			or node:IsA("Highlight")
+			or node:IsA("Smoke")
+			or node:IsA("Fire")
+			or node:IsA("Sparkles")
+		then
+			local effect: any = node
+			table.insert(effects, {
+				node = effect,
+				enabled = effect.Enabled,
+				clear = node:IsA("ParticleEmitter") or node:IsA("Trail"),
+			})
+		end
+	end
+	return effects
+end
+local function setEffects(effects: { any }, disabled: boolean)
+	for _, effect in effects do
+		if effect.node.Parent ~= nil then
+			effect.node.Enabled = if disabled then false else effect.enabled
+			if disabled and effect.clear then
+				effect.node:Clear()
+			end
+		end
+	end
+end
 local Follow = {}
 -- Selection is independent of rendering, so distant copies never allocate clones.
 function Follow.select(candidates: { any }, maxDrawn: number): { any }
@@ -166,6 +199,9 @@ function Follow.start(ctx: any, injected: any?)
 						model:Destroy()
 						model = Visuals.placeholder()
 					end
+					local effects = effectsOf(model)
+					setEffects(effects, low)
+					model.Parent = folder
 					local tracks = {}
 					local animator = model:FindFirstChildWhichIsA("Animator", true)
 					if animator then
@@ -184,8 +220,8 @@ function Follow.start(ctx: any, injected: any?)
 					if template and def.companions and def.companions.triangles then
 						triangles = def.companions.triangles + math.max(0, triangles - originalTriangles)
 					end
-					model.Parent = folder
 					entry = {
+						effects = effects,
 						parts = parts,
 						triangles = triangles,
 						unknown = unknown,
@@ -292,7 +328,14 @@ function Follow.start(ctx: any, injected: any?)
 end
 Follow.api = {
 	setLowDetail = function(enabled: boolean)
-		low = enabled == true
+		local nextLow = enabled == true
+		if low == nextLow then
+			return
+		end
+		low = nextLow
+		for _, entry in entries do
+			setEffects(entry.effects, low)
+		end
 	end,
 	lowDetail = function(): boolean
 		return low

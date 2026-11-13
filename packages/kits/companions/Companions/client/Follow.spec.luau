@@ -58,7 +58,9 @@ local function runtime()
 	local heartbeat: any
 	local state: any = { modules = { Companions = { extra = { enabled = true, roster = {} } } } }
 	local clones, destroyed, rays = 0, 0, 0
-	local tracks = { plays = 0, stops = 0, destroys = 0 }
+	local tracks = { plays = 0, stops = 0, destroys = 0, ancestryFailures = 0 }
+	local effectNodes: { any } = {}
+	local scans = 0
 	local root: any = {
 		Parent = {},
 		Position = vector(0, 4, 0),
@@ -115,6 +117,10 @@ local function runtime()
 		function model:FindFirstChildWhichIsA(_name: string, _recursive: boolean)
 			return {
 				LoadAnimation = function(_self: any, _animation: any)
+					if not model.Parent or model.Parent.Parent ~= world then
+						tracks.ancestryFailures += 1
+						error("Animator must be in Workspace")
+					end
 					return {
 						Play = function()
 							tracks.plays += 1
@@ -130,7 +136,8 @@ local function runtime()
 			}
 		end
 		function model:GetDescendants()
-			return {
+			scans += 1
+			local descendants: { any } = {
 				{
 					Name = "Idle",
 					IsA = function(_self: any, name: string)
@@ -138,6 +145,10 @@ local function runtime()
 					end,
 				},
 			}
+			for _, effect in model.effects or {} do
+				table.insert(descendants, effect)
+			end
+			return descendants
 		end
 		function model:Destroy()
 			destroyed += 1
@@ -149,6 +160,20 @@ local function runtime()
 		function model:PivotTo(value: any)
 			pivot = value
 		end
+		model.effects = {}
+		for index, class in
+			{ "ParticleEmitter", "Trail", "Beam", "PointLight", "Highlight", "ParticleEmitter" }
+		do
+			local effect: any = { Parent = model, Enabled = index ~= 6, clears = 0 }
+			function effect:IsA(name: string): boolean
+				return name == class or name == "Light" and class == "PointLight"
+			end
+			function effect:Clear()
+				self.clears += 1
+			end
+			table.insert(model.effects, effect)
+		end
+		effectNodes = model.effects
 		return model
 	end
 	function visuals.sanitize(_model: any, _rig: boolean)
@@ -200,7 +225,12 @@ local function runtime()
 	return {
 		roster = function(present: boolean)
 			state.modules.Companions.extra.roster = if present
-				then { one = { userId = 1, equipped = { { uid = "a", itemId = "walker" } } } }
+				then {
+					one = {
+						userId = 1,
+						equipped = { { uid = "a", itemId = "walker", mutation = "late-loop" } },
+					},
+				}
 				else {}
 		end,
 		tick = function(dt: number)
@@ -228,6 +258,12 @@ local function runtime()
 			return clones, destroyed, rays
 		end,
 		tracks = tracks,
+		effects = function()
+			return effectNodes
+		end,
+		scans = function()
+			return scans
+		end,
 	}
 end
 describe("Companion renderer lifecycle", function()
@@ -240,6 +276,20 @@ describe("Companion renderer lifecycle", function()
 		expect(destroyed).toBe(0)
 		expect(rays).toBe(1)
 		expect(run.tracks.plays).toBe(1)
+		expect(run.tracks.ancestryFailures).toBe(0)
+		local scans = run.scans()
+		run.tick(0.01)
+		expect(run.scans()).toBe(scans)
+		Follow.api.setLowDetail(true)
+		for _, effect in run.effects() do
+			expect(effect.Enabled).toBe(false)
+		end
+		expect(run.effects()[1].clears).toBe(1)
+		expect(run.effects()[2].clears).toBe(1)
+		Follow.api.setLowDetail(false)
+		for index, effect in run.effects() do
+			expect(effect.Enabled).toBe(index ~= 6)
+		end
 		run.hide()
 		run.tick(0.25)
 		clones, destroyed = run.counts()
@@ -271,11 +321,27 @@ describe("Companion renderer lifecycle", function()
 		expect(destroyed).toBe(2)
 		run.camera(true)
 		run.tick(0.25)
-		local connection = Follow.api.registerLook("late-loop", function() end)
+		local connection = Follow.api.registerLook("late-loop", function(model: any)
+			local effect: any = { Parent = model, Enabled = true, clears = 0 }
+			function effect:IsA(name: string): boolean
+				return name == "ParticleEmitter"
+			end
+			function effect:Clear()
+				self.clears += 1
+			end
+			table.insert(model.effects, effect)
+		end)
 		run.tick(0.25)
 		clones, destroyed = run.counts()
 		expect(clones).toBe(4)
 		expect(destroyed).toBe(3)
+		expect(#run.effects()).toBe(7)
+		for _, effect in run.effects() do
+			expect(effect.Enabled).toBe(false)
+		end
+		Follow.api.setLowDetail(false)
+		expect(run.effects()[7].Enabled).toBe(true)
+
 		connection:Disconnect()
 		run.enabled(false)
 		run.tick(0.25)
