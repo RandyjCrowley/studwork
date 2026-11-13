@@ -2,7 +2,8 @@
 --[[
 	Admin: the server part (docs/framework/kits/moderation.md "Admin", design §3, §8-§10).
 
-	  api: can, allow, roleOf, isStaff, permissions, rankOf, rankOfUserId, onlineStaff,
+	  api: can, allow, roleOf, isStaff, permissions, rankOf, rankOfUserId, rankOfChecked,
+	       studioRoleOnly, limitsOf, onlineStaff,
 	       signals StaffJoined(player, role)
 	  extensions (call in init): registerPermission, registerAction, registerTab, registerDataView,
 	       onStaffMove, registerAuditSink, registerTextFilter
@@ -180,6 +181,7 @@ function Server.new(): any
 	local stateSet: { [any]: boolean } = {} -- extra.staff was set for this player
 	local delivered: { [any]: any } = {}
 	local shownRows: { [any]: { [string]: { [string]: boolean } } } = {}
+	local spectating: { [any]: number } = {} -- staff player -> the user id they spectate
 
 	-- group lookups
 	local groupCache: { [string]: { at: number, roles: { any } } } = {}
@@ -240,14 +242,14 @@ function Server.new(): any
 
 	-- a user's roles in one group -> (roles?, fresh). roles nil = unknown; fresh = false when the
 	-- answer came from a stale cache entry or nothing (failed or over budget: re-check later)
-	local function groupRoles(userId: number, groupId: number): ({ any }?, boolean)
+	local function groupRoles(userId: number, groupId: number, cachedOnly: boolean?): ({ any }?, boolean)
 		local key = `{userId}:{groupId}`
 		local cached = groupCache[key]
 		if cached ~= nil and ctx.now() - cached.at < ctx.config.groupCacheSeconds then
 			return cached.roles, true
 		end
 		local stale = if cached ~= nil then cached.roles else nil
-		if not takeLookup() then
+		if cachedOnly or not takeLookup() then
 			return stale, false
 		end
 		local ok, result = pcall(function(): any
@@ -294,8 +296,9 @@ function Server.new(): any
 		return current
 	end
 
-	-- (complete, role?) for any user id; yields on group lookups
-	local function resolveUserId(userId: number): (boolean, string?)
+	-- (complete, role?) for any user id; yields on group lookups (never with cachedOnly: fresh cache
+	-- entries only, anything else makes the answer incomplete)
+	local function resolveUserId(userId: number, cachedOnly: boolean?): (boolean, string?)
 		local sc = if type(ctx.serverConfig) == "table" then ctx.serverConfig else {}
 		local users = if type(sc.users) == "table" then sc.users else {}
 		local mapped = users[userId]
@@ -309,7 +312,7 @@ function Server.new(): any
 		local complete = true
 		if type(sc.groups) == "table" then
 			for _, rule in sc.groups do
-				local roles, fresh = groupRoles(userId, rule.groupId)
+				local roles, fresh = groupRoles(userId, rule.groupId, cachedOnly)
 				if not fresh then
 					complete = false
 				end
@@ -390,7 +393,9 @@ function Server.new(): any
 	end
 
 	-- (Addendum A) the permission check plus Admin.limits; reasons no_permission | rate_limited | disabled
-	function api.allow(staff: any, permission: string): (boolean, string?)
+	-- (Addendum G) `action` (default = permission): only a "ban" / "ban.permanent" action counts toward
+	-- bansPerHour, so an unban, a server ban or a history read checks `ban` without using a ban
+	function api.allow(staff: any, permission: string, action: string?): (boolean, string?)
 		if not isOn() then
 			return false, "disabled"
 		end
@@ -407,7 +412,9 @@ function Server.new(): any
 			return false, "rate_limited"
 		end
 		local bans: { number }? = nil
-		if permission == "ban" or permission == "ban.permanent" then
+		local acting = if type(action) == "string" then action else permission
+		local isBan = acting == "ban" or acting == "ban.permanent"
+		if isBan and (permission == "ban" or permission == "ban.permanent") then
 			local list = banTimes[uid] or {}
 			banTimes[uid] = list
 			prune(list, now - HOUR)
@@ -472,6 +479,40 @@ function Server.new(): any
 		end
 		local def = roleDef(role)
 		return true, if def ~= nil then def.rank else 0
+	end
+
+	-- (Addendum G H1) the rank when known without a group lookup; nil = unknown. Never yields.
+	function api.rankOfChecked(who: any): number?
+		if not isOn() then
+			return 0
+		end
+		local p: any = nil
+		local userId: number? = nil
+		if type(who) == "number" then
+			if not isUserId(who) then
+				return nil
+			end
+			userId = who
+			p = byUserId[who]
+		elseif isPlayer(who) then
+			p = who
+			userId = who.UserId
+		else
+			return nil
+		end
+		if p ~= nil and online[p] then
+			if not resolved[p] then
+				return nil
+			end
+			local i = info[p]
+			return if i ~= nil then i.rank else 0
+		end
+		local okCall, complete, role = pcall(resolveUserId, userId :: number, true)
+		if not okCall or not complete then
+			return nil
+		end
+		local def = roleDef(role)
+		return if def ~= nil then def.rank else 0
 	end
 
 	-- (design §12) true in Studio when the user's role comes only from config.studioRole (no
@@ -1042,6 +1083,7 @@ function Server.new(): any
 		pcall(function()
 			staff.ReplicationFocus = target.Character.PrimaryPart
 		end)
+		spectating[staff] = target.UserId
 		fire(staff, "Spectate", target.UserId)
 		audit(staffRecord(staff, "spectate", { target = targetUserId }))
 		return true, "done"
@@ -1051,6 +1093,7 @@ function Server.new(): any
 		pcall(function()
 			staff.ReplicationFocus = nil
 		end)
+		spectating[staff] = nil
 		fire(staff, "Spectate", nil)
 		audit(staffRecord(staff, "spectate", { note = "Admin.action.stopSpectate" }))
 		return true, "done"
@@ -1712,6 +1755,17 @@ function Server.new(): any
 			stateSet[player] = nil
 			delivered[player] = nil
 			shownRows[player] = nil
+			spectating[player] = nil
+			-- (Addendum G) staff spectating the player who left: focus cleared, the client told
+			for staff, uid in spectating do
+				if uid == player.UserId then
+					spectating[staff] = nil
+					pcall(function()
+						staff.ReplicationFocus = nil
+					end)
+					fire(staff, "Spectate", nil)
+				end
+			end
 		end)
 
 		-- the flag kill switch and the re-check of failed / over-budget group lookups

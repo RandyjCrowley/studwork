@@ -119,7 +119,9 @@ export type StaffState = {
 -- The server API (StudWork.use(Admin) / ctx.deps[Admin]).
 export type API = {
 	can: (player: Player, permission: string) -> boolean,
-	allow: (staff: Player, permission: string) -> (boolean, string?),
+	-- (Addendum G) optional `action`: the action being taken (default = permission); only "ban" and
+	-- "ban.permanent" actions count toward limits.bansPerHour (unban, server ban, history don't)
+	allow: (staff: Player, permission: string, action: string?) -> (boolean, string?),
 	roleOf: (player: Player) -> string?,
 	isStaff: (player: Player) -> boolean,
 	permissions: (player: Player) -> { string },
@@ -131,6 +133,11 @@ export type API = {
 	-- from studioRole (no ServerConfig.Admin.users entry): Admin and Moderation skip the rank rule
 	-- for such a target (self-actions are still refused). Never yields.
 	studioRoleOnly: (userId: number) -> boolean,
+	-- (Addendum G H1) the rank when it is KNOWN without spending a group lookup, nil = unknown
+	-- (a lookup in flight, failed or over budget). A Player: their resolved role (0 = resolved, not
+	-- staff). A user id: that player in this server, else the users map, Studio, or group rules from
+	-- fresh cache only. Never yields. Moderation and Reports fail closed on nil.
+	rankOfChecked: (playerOrUserId: Player | number) -> number?,
 	onlineStaff: () -> { Player },
 	signals: { StaffJoined: any },
 }
