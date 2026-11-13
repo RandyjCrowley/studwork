@@ -2,20 +2,33 @@
 --[[
 	Goals: the server part (docs/framework/kits/quests.md, "Goals").
 
-	FOUNDATION STUB (v1.8.0): the final exported shape with the documented refusals. Every api
-	function exists and refuses ("disabled" while the flag is off, else "not_loaded"); `setChain`
-	and `setNext` store what they are given (setChain validates like the config chain and refuses
-	after the first player loaded); the registerSource extension stores entries and errors on
-	duplicates and built-in names; boot validation (../shared/Validate) runs in `start` and throws
-	every problem together; the lifecycle, tick, signal and console wiring the real part needs is
-	in place, calling the empty hooks in "Hooks" below. The Goals builder replaces the hooks and
-	the api bodies; the wiring and the shapes stay.
+	The first-session chain: an ordered list of goals from config (or `setChain`), the current goal
+	= the first one not done, one funnel step per goal, and a game-supplied "what's next" after the
+	chain. Server-owned state in the "goals" save section; nothing is granted.
 
 	  api: current, complete, setChain, setNext, skip, signals (GoalChanged, ChainDone)
 	  extensions (init only): registerSource(name, spec)
 	  actions (net.blink): skipGoals, ackGoal
 	  console: goals state [userId] (Studio or admins); goals complete <goalId> [userId],
 	           goals reset [userId] (Studio only)
+
+	How work is batched (the design's open question 19):
+	  - The signals that can change a check (Quests Completed/Claimed/Progressed, Economy
+	    CurrencyChanged, Inventory ItemAdded/ItemRemoved, Rebirth Rebirthed, Streak StreakAdvanced,
+	    a registered source's `changed`) only mark the player dirty. Goals' 1 s tick checks each
+	    dirty player once and writes every newly done goal in ONE ctx.tx, whose tx.after logs the
+	    funnel steps, fires GoalChanged / ChainDone and replicates extra.goal.
+	  - `complete` never opens a tx: it queues the goal, written on the next tick (safe inside a
+	    game's own tx). `ackGoal` (an action, never inside a tx) writes at once. `skip` and the
+	    load step open their own tx.
+	  - Past the chain, the `setNext` provider runs for a dirty player when its slot in a timer
+	    wheel comes up: at most once per `nextSeconds` per player, no loop over idle players.
+	  - Registered sources without `changed` are polled every `sourcePollSeconds`, only for
+	    players with a not-done goal on them.
+	  - First load: a section with v = 0 is new. A returning player (sessions > 1) starts finished
+	    (no funnel steps, no ChainDone). Removed goal ids are dropped in the load tx; a save made
+	    against another chainVersion is re-checked (finished stays finished). An empty chain or a
+	    flag that is off writes nothing.
 
 	The module is a factory (`new`) so each harness or server keeps its own state.
 ]]
@@ -57,7 +70,69 @@ local DIRTY_SIGNALS: { [string]: { string } } = {
 
 local SIGNAL_NAMES = { "GoalChanged", "ChainDone" }
 
+-- a provider error is logged at most once per this many seconds
+local ERROR_LOG_SECONDS = 60
+-- args values a NextGoal may carry (wire-safe)
+local ARG_TYPES: { [string]: boolean } = { string = true, number = true, boolean = true }
+local MAX_TEXT = 200
+
 local Server = {}
+
+local function finite(v: any): boolean
+	return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+end
+
+-- a wire-safe copy of a Target, or nil when it isn't one of the forms
+local function wireTarget(t: any): GoalTypes.Target?
+	if type(t) ~= "table" then
+		return nil
+	end
+	if type(t.tag) == "string" and t.tag ~= "" then
+		return { tag = t.tag }
+	elseif type(t.path) == "string" and t.path ~= "" then
+		return { path = t.path }
+	elseif type(t.picker) == "string" and t.picker ~= "" then
+		return { picker = t.picker }
+	elseif Validate.position(t.position) then
+		return { position = { t.position[1], t.position[2], t.position[3] } }
+	end
+	return nil
+end
+
+local function wireArgs(args: any): { [string]: any }?
+	if type(args) ~= "table" then
+		return nil
+	end
+	local out: { [string]: any } = {}
+	local any = false
+	for k, v in args do
+		if type(k) == "string" and ARG_TYPES[type(v)] and (type(v) ~= "number" or finite(v)) then
+			out[k] = v
+			any = true
+		end
+	end
+	return if any then out else nil
+end
+
+local function sameValue(a: any, b: any): boolean
+	if a == b then
+		return true
+	end
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return false
+	end
+	for k, v in a do
+		if not sameValue(v, b[k]) then
+			return false
+		end
+	end
+	for k in b do
+		if a[k] == nil then
+			return false
+		end
+	end
+	return true
+end
 
 function Server.new(): any
 	local ctx: any = nil
@@ -72,6 +147,21 @@ function Server.new(): any
 	local initDone = false
 	local signals: any = SignalTable.new()
 	local part: any = {}
+
+	-- per-player memory (cleared on leave)
+	local prepared: { [any]: boolean } = {} -- the load step ran (flag on, chain non-empty)
+	local dirty: { [any]: boolean } = {} -- re-check not-done goals on the next tick
+	local queued: { [any]: { string } } = {} -- accepted Goals.complete calls, written next tick
+	local answers: { [any]: GoalTypes.NextGoal } = {} -- the provider's last answer (wire-safe)
+	local sentWire: { [any]: any } = {} -- what extra.goal holds (false = nothing sent yet)
+	local nextLast: { [any]: number } = {} -- tick the provider last ran for the player
+	local nextAt: { [any]: number } = {} -- the wheel slot the player waits in
+	local wheel: { [number]: { [any]: boolean } } = {}
+	local tickN = 0
+	local pollAcc = 0
+	local lastErrorLog = -math.huge
+	local polled: { [string]: boolean } = {} -- registered sources without `changed`
+	local enabled: { [string]: boolean } = {}
 
 	--------------------------------------------------------------------------
 	-- Helpers
@@ -138,11 +228,11 @@ function Server.new(): any
 	end
 
 	local function validate(list: any): { string }
-		local enabled = enabledMap()
+		local on = enabledMap()
 		return Validate.check(list, {
-			enabled = enabled,
+			enabled = on,
 			sources = sources,
-			questDef = if enabled.Quests
+			questDef = if on.Quests
 				then function(id: string): any
 					return ctx.deps[Quests].def(id)
 				end
@@ -159,25 +249,487 @@ function Server.new(): any
 		end
 	end
 
+	local function section(player: any): any
+		if not ctx.data.isLoaded(player) then
+			return nil
+		end
+		local ok, s = pcall(ctx.data.get, player)
+		return if ok then s else nil
+	end
+
+	-- the first goal in the chain not in `done` (and its index), nil when every goal is done
+	local function firstOpen(done: { [string]: boolean }): (GoalTypes.Goal?, number)
+		for i, goal in chain do
+			if not done[goal.id] then
+				return goal, i
+			end
+		end
+		return nil, #chain + 1
+	end
+
+	local function textOf(goal: GoalTypes.Goal): string
+		return goal.text or ("Goals.goal." .. goal.id)
+	end
+
 	--------------------------------------------------------------------------
-	-- Hooks (stubs: the Goals builder fills these in)
+	-- Checks (read-only: other modules' public read APIs, the committed state)
+	--------------------------------------------------------------------------
+
+	local function readSource(player: any, name: string, params: { [string]: any }?): number?
+		local p: { [string]: any } = params or {}
+		if name == "currency" then
+			if not enabled.Economy then
+				return nil
+			end
+			return ctx.deps[Economy].balance(player, if type(p.currency) == "string" then p.currency else nil)
+		elseif name == "rebirths" then
+			return if enabled.Rebirth then ctx.deps[Rebirth].count(player) else nil
+		elseif name == "streakDay" then
+			if not enabled.Streak then
+				return nil
+			end
+			local s = ctx.deps[Streak].get(player)
+			return if type(s) == "table" then s.day else nil
+		elseif name == "itemOwned" then
+			if not enabled.Inventory then
+				return nil
+			end
+			local n = 0
+			for _, inst in ctx.deps[Inventory].list(player) do
+				if type(inst) == "table" and inst.itemId == p.item then
+					n += 1
+				end
+			end
+			return n
+		end
+		local spec = sources[name]
+		if spec == nil then
+			return nil
+		end
+		local ok, value = pcall(spec.read, player)
+		return if ok and finite(value) then value else nil
+	end
+
+	local function checkMet(player: any, goal: GoalTypes.Goal): boolean
+		local c = goal.check
+		if c.source ~= nil then
+			local value = readSource(player, c.source, c.params)
+			return value ~= nil and c.atLeast ~= nil and value >= c.atLeast
+		elseif c.quest ~= nil then
+			if not enabled.Quests then
+				return false
+			end
+			local quests = ctx.deps[Quests]
+			local ok, st = pcall(quests.state, player, c.quest)
+			if not ok or type(st) ~= "table" then
+				return false
+			end
+			if c.objective ~= nil then
+				if st.status == "complete" or st.status == "claimed" then
+					return true
+				end
+				local def = quests.def(c.quest)
+				local obj = def and def.objectives and def.objectives[c.objective]
+				local value = st.values and st.values[c.objective]
+				return obj ~= nil and finite(value) and value >= (obj.target or 1)
+			end
+			if c.on == "claimed" then
+				return st.status == "claimed"
+			end
+			return st.status == "complete" or st.status == "claimed"
+		end
+		return false -- call / ack: only Goals.complete or ackGoal
+	end
+
+	--------------------------------------------------------------------------
+	-- Views and replication
+	--------------------------------------------------------------------------
+
+	local function viewOf(player: any): GoalTypes.GoalView?
+		if not isOn() or not players[player] or not prepared[player] then
+			return nil
+		end
+		local s = section(player)
+		if s == nil then
+			return nil
+		end
+		local hidden = s.hide == true
+		if not s.fin then
+			local goal, index = firstOpen(s.done)
+			if goal ~= nil then
+				return table.freeze({
+					id = goal.id,
+					index = index,
+					count = #chain,
+					text = textOf(goal),
+					args = nil,
+					target = wireTarget(goal.target),
+					widget = goal.widget,
+					isNext = false,
+					hidden = hidden,
+				})
+			end
+		end
+		local answer = answers[player]
+		if answer == nil then
+			return nil
+		end
+		return table.freeze({
+			id = nil,
+			index = #chain,
+			count = #chain,
+			text = answer.text,
+			args = answer.args,
+			target = answer.target,
+			widget = answer.widget,
+			isNext = true,
+			hidden = hidden,
+		})
+	end
+
+	local function wireOf(view: GoalTypes.GoalView?): GoalTypes.Wire?
+		if view == nil then
+			return nil
+		end
+		return {
+			id = view.id,
+			i = view.index,
+			n = view.count,
+			text = view.text,
+			args = view.args,
+			target = view.target,
+			widget = view.widget,
+			next = view.isNext,
+			hidden = view.hidden,
+		}
+	end
+
+	-- extra.goal: sent only when it changed (compared by value); nothing per tick
+	local function replicate(player: any)
+		if not players[player] then
+			return
+		end
+		local wire = wireOf(viewOf(player))
+		local last = sentWire[player]
+		if last ~= false and sameValue(last, wire) then
+			return
+		end
+		sentWire[player] = wire
+		ctx.replicate.set(player, "goal", wire)
+	end
+
+	--------------------------------------------------------------------------
+	-- "What's next" (timer wheel)
+	--------------------------------------------------------------------------
+
+	local function sanitizeAnswer(answer: any): GoalTypes.NextGoal?
+		if type(answer) ~= "table" or type(answer.text) ~= "string" or answer.text == "" then
+			return nil
+		end
+		if #answer.text > MAX_TEXT then
+			return nil
+		end
+		return {
+			text = answer.text,
+			args = wireArgs(answer.args),
+			target = wireTarget(answer.target),
+			widget = if type(answer.widget) == "string" then answer.widget else nil,
+		}
+	end
+
+	local function runProvider(player: any)
+		nextLast[player] = tickN
+		local fn = provider
+		local answer: GoalTypes.NextGoal? = nil
+		if fn ~= nil then
+			local ok, result = pcall(fn, player)
+			if ok then
+				answer = sanitizeAnswer(result)
+			elseif tickN - lastErrorLog >= ERROR_LOG_SECONDS then
+				lastErrorLog = tickN
+				ctx.log.warn(`setNext provider failed (counted as nil): {tostring(result)}`)
+			end
+		end
+		if not sameValue(answers[player], answer) then
+			answers[player] = answer :: any
+			replicate(player)
+		end
+	end
+
+	-- queue a provider run: in the next slot at least nextSeconds after the last run
+	local function markNext(player: any)
+		if provider == nil or nextAt[player] ~= nil then
+			return
+		end
+		local last = nextLast[player]
+		local at = if last == nil then tickN + 1 else math.max(tickN + 1, last + cfg.nextSeconds)
+		nextAt[player] = at
+		local bucket = wheel[at]
+		if bucket == nil then
+			bucket = {}
+			wheel[at] = bucket
+		end
+		bucket[player] = true
+	end
+
+	--------------------------------------------------------------------------
+	-- Writing done goals (one tx per batch)
+	--------------------------------------------------------------------------
+
+	-- Marks `ids` done (those in the chain, not done yet) in one ctx.tx. Its tx.after logs each
+	-- funnel step, fires GoalChanged / ChainDone and replicates. Must not run inside a tx.
+	local function apply(player: any, ids: { string }): boolean
+		local s = section(player)
+		if s == nil or s.fin then
+			return false
+		end
+		local fresh: { [string]: boolean } = {}
+		local any = false
+		for _, id in ids do
+			if byId[id] ~= nil and not s.done[id] then
+				fresh[id] = true
+				any = true
+			end
+		end
+		if not any then
+			return false
+		end
+		local before = firstOpen(s.done)
+		local beforeId = if before then before.id else nil
+		local ok = ctx.tx(player, function(tx: any)
+			local w = ctx.section(tx)
+			for id in fresh do
+				w.done[id] = true
+			end
+			local nowGoal = firstOpen(w.done)
+			local nowId = if nowGoal then nowGoal.id else nil
+			local finished = nowGoal == nil
+			if finished then
+				w.fin = true
+			end
+			tx.after(function()
+				for _, goal in chain do
+					if fresh[goal.id] and goal.funnel ~= nil then
+						ctx.analytics.funnel(player, goal.funnel)
+					end
+				end
+				if nowId ~= beforeId then
+					signals.GoalChanged:Fire(player, nowId, beforeId)
+				end
+				if finished then
+					signals.ChainDone:Fire(player)
+					if provider ~= nil then
+						runProvider(player) -- the hand-over: the first answer at once
+					end
+				end
+				replicate(player)
+			end)
+		end)
+		return ok == true
+	end
+
+	local function process(player: any)
+		local ids = queued[player] or {}
+		queued[player] = nil
+		local s = section(player)
+		if s == nil then
+			return
+		end
+		if dirty[player] then
+			dirty[player] = nil
+			if s.fin then
+				markNext(player)
+			else
+				for _, goal in chain do
+					if not s.done[goal.id] and checkMet(player, goal) then
+						table.insert(ids, goal.id)
+					end
+				end
+			end
+		end
+		if #ids > 0 then
+			apply(player, ids)
+		end
+	end
+
+	--------------------------------------------------------------------------
+	-- Hooks
 	--------------------------------------------------------------------------
 
 	-- first tx on load: drop removed ids, version re-check, returning players start finished
-	local function onLoaded(_player: any) end
-	local function onRemoving(_player: any) end
-	-- 1 s: queued completions written, dirty players checked (once each), next-goal timer wheel, polls
-	local function onTick(_dt: number) end
-	local function onFlagChanged(_on: boolean) end
-	-- a signal that can change a check fired for this player
-	local function markDirty(_player: any) end
-	-- ackGoal for the current goal (already looked up in the chain)
-	local function onAck(_player: any, _goalId: string): boolean
-		return false
+	local function onLoaded(player: any)
+		if not isOn() or #chain == 0 or prepared[player] then
+			return
+		end
+		local returning = ctx.framework.sessions(player) > 1
+		local ok = ctx.tx(player, function(tx: any)
+			local w = ctx.section(tx)
+			local wasNew = w.v == 0
+			local savedDone: { [string]: boolean } = table.clone(w.done)
+			for id in savedDone do
+				if byId[id] == nil then
+					w.done[id] = nil
+				end
+			end
+			local newlyFinished = false
+			if wasNew and returning then
+				w.fin = true -- played before the game added Goals: no tutorial, no funnel steps
+			elseif not w.fin and firstOpen(w.done) == nil then
+				w.fin = true -- every goal of a changed chain was already done
+				newlyFinished = true
+			end
+			w.v = chainVersion
+			tx.after(function()
+				prepared[player] = true
+				if newlyFinished then
+					signals.ChainDone:Fire(player)
+				end
+				local s = section(player)
+				if s and s.fin then
+					if provider ~= nil then
+						runProvider(player)
+					end
+				else
+					dirty[player] = true -- every not-done goal is checked on the next tick
+				end
+				replicate(player)
+			end)
+		end)
+		local _ = ok
 	end
+
+	local function onRemoving(player: any)
+		local at = nextAt[player]
+		if at ~= nil and wheel[at] then
+			wheel[at][player] = nil
+		end
+		prepared[player] = nil
+		dirty[player] = nil
+		queued[player] = nil
+		answers[player] = nil
+		sentWire[player] = nil
+		nextLast[player] = nil
+		nextAt[player] = nil
+	end
+
+	local function markPolls()
+		for p in prepared do
+			local s = section(p)
+			if s and not s.fin then
+				for _, goal in chain do
+					local name = goal.check.source
+					if name ~= nil and polled[name] and not s.done[goal.id] then
+						dirty[p] = true
+						break
+					end
+				end
+			end
+		end
+	end
+
+	-- 1 s: queued completions written, dirty players checked (once each), next-goal timer wheel, polls
+	local function onTick(_dt: number)
+		tickN += 1
+		if not isOn() then
+			wheel[tickN] = nil
+			return
+		end
+		if next(polled) ~= nil then
+			pollAcc += 1
+			if pollAcc >= cfg.sourcePollSeconds then
+				pollAcc = 0
+				markPolls()
+			end
+		end
+		local work: { any } = {}
+		for p in dirty do
+			table.insert(work, p)
+		end
+		for p in queued do
+			if not dirty[p] then
+				table.insert(work, p)
+			end
+		end
+		for _, p in work do
+			if prepared[p] then
+				process(p)
+			else
+				dirty[p] = nil
+				queued[p] = nil
+			end
+		end
+		local bucket = wheel[tickN]
+		if bucket ~= nil then
+			wheel[tickN] = nil
+			for p in bucket do
+				nextAt[p] = nil
+				if prepared[p] then
+					runProvider(p)
+				end
+			end
+		end
+	end
+
+	local function onFlagChanged(on: boolean)
+		for p in players do
+			if on then
+				if prepared[p] then
+					dirty[p] = true
+					replicate(p)
+				else
+					onLoaded(p)
+				end
+			else
+				replicate(p) -- nil: the pointer hides
+			end
+		end
+	end
+
+	-- a signal that can change a check fired for this player
+	local function markDirty(player: any)
+		if players[player] and prepared[player] then
+			dirty[player] = true
+		end
+	end
+
+	-- ackGoal for the current goal (already looked up in the chain)
+	local function onAck(player: any, goalId: string): boolean
+		if not prepared[player] then
+			return false
+		end
+		local s = section(player)
+		if s == nil or s.fin or s.done[goalId] then
+			return false
+		end
+		local current = firstOpen(s.done)
+		if current == nil or current.id ~= goalId then
+			return false -- out of order: only the current goal can be acknowledged
+		end
+		return apply(player, { goalId })
+	end
+
 	-- goals reset (Studio): clear the player's section
-	local function reset(_player: any): boolean
-		return false
+	local function reset(player: any): boolean
+		if not players[player] or not ctx.data.isLoaded(player) then
+			return false
+		end
+		local ok = ctx.data.update(player, function(w: any)
+			w.done = {}
+			w.fin = false
+			w.hide = false
+			w.v = chainVersion
+		end)
+		if not ok then
+			return false
+		end
+		answers[player] = nil
+		queued[player] = nil
+		if #chain > 0 then
+			prepared[player] = true
+			dirty[player] = true
+		end
+		replicate(player)
+		return true
 	end
 
 	--------------------------------------------------------------------------
@@ -188,7 +740,7 @@ function Server.new(): any
 
 	function api.current(player: any): GoalTypes.GoalView?
 		needPlayer("current", player)
-		return nil
+		return viewOf(player)
 	end
 
 	function api.complete(player: any, goalId: any): (boolean, string?)
@@ -196,7 +748,29 @@ function Server.new(): any
 		if type(goalId) ~= "string" then
 			error("Goals.complete: goalId must be a string", 2)
 		end
-		return false, refusal(player) or "not_loaded"
+		local why = refusal(player)
+		if why ~= nil then
+			return false, why
+		end
+		if byId[goalId] == nil then
+			return false, "unknown_goal"
+		end
+		local s = section(player)
+		if s == nil or not prepared[player] then
+			return false, "not_loaded"
+		end
+		if s.fin or s.done[goalId] then
+			return false, "done"
+		end
+		local list = queued[player]
+		if list == nil then
+			list = {}
+			queued[player] = list
+		end
+		if not table.find(list, goalId) then
+			table.insert(list, goalId)
+		end
+		return true, nil
 	end
 
 	function api.setChain(list: any, version: any)
@@ -220,15 +794,36 @@ function Server.new(): any
 			error("Goals.setNext(fn): fn must be a function (player) -> NextGoal?", 2)
 		end
 		provider = fn
+		for p in prepared do
+			local s = section(p)
+			if s and s.fin then
+				markNext(p)
+			end
+		end
 	end
 
 	function api.skip(player: any, hidden: any): boolean
 		needPlayer("skip", player)
-		local _ = hidden
+		if type(hidden) ~= "boolean" then
+			error("Goals.skip(player, hidden): hidden must be a boolean", 2)
+		end
 		if not cfg.skippable or refusal(player) ~= nil then
 			return false
 		end
-		return false
+		local s = section(player)
+		if s == nil then
+			return false
+		end
+		if s.hide ~= hidden then
+			local ok = ctx.data.update(player, function(w: any)
+				w.hide = hidden
+			end)
+			if not ok then
+				return false
+			end
+		end
+		replicate(player)
+		return true
 	end
 
 	api.signals = signals
@@ -363,22 +958,24 @@ function Server.new(): any
 		end
 		useChain(table.clone(cfg.chain), cfg.chainVersion)
 
-		local enabled = enabledMap()
+		enabled = enabledMap()
 		for moduleName, names in DIRTY_SIGNALS do
 			if enabled[moduleName] then
-				local api = ctx.deps[OPTIONAL[moduleName]]
+				local depApi = ctx.deps[OPTIONAL[moduleName]]
 				for _, signalName in names do
-					api.signals[signalName]:Connect(function(player: any)
+					depApi.signals[signalName]:Connect(function(player: any)
 						markDirty(player)
 					end)
 				end
 			end
 		end
-		for _, spec in sources do
+		for name, spec in sources do
 			if spec.changed ~= nil then
 				(spec.changed :: any):Connect(function(player: any)
 					markDirty(player)
 				end)
+			else
+				polled[name] = true
 			end
 		end
 		if cfg.flag ~= nil then
@@ -387,6 +984,7 @@ function Server.new(): any
 		ctx.data.onLoaded(function(player: any)
 			anyLoaded = true
 			players[player] = true
+			sentWire[player] = false
 			onLoaded(player)
 		end)
 		ctx.lifecycle.onPlayerRemoving(function(player: any)
@@ -394,7 +992,6 @@ function Server.new(): any
 			players[player] = nil
 		end)
 		ctx.lifecycle.onTick(1, onTick)
-		local _ = provider
 	end
 
 	return part
