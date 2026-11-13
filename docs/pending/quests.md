@@ -5,6 +5,11 @@ another v1.8.0 kit in the same repo). The integrator applies each section after 
 then deletes this file. Builders append under **Builder notes** at the end, never above it.
 
 Framework files touched (builders list any here, with why):
+- `packages/framework/server/init.luau` (wire): `rt.gameConfigPublic` gains `analytics =
+  Freeze.freezeCopy(gameConfig.analytics or {})` (additive), so `ctx.gameConfig.analytics.funnel` is
+  readable by modules. No public surface exposed `GameConfig.analytics` before (`ctx.analytics` is the
+  logging api only), and Goals needs the list to warn about funnel steps it would never log. Spec:
+  `packages/framework/test/Boot.spec.luau` ("ctx.gameConfig ... analytics" assertion; fails without it).
 - `packages/framework/server/Replication/init.luau` (F1 perf): `ctx.replicate.set` copies a frozen
   value with `Snapshot.copyShared` against the last value set for that key (new `extraViews` entry
   field), so unchanged frozen subtrees keep their wire copy and charm-sync's diff skips them, as for
@@ -769,3 +774,15 @@ Dogfood fixes (docs and shared Goals files). Page: `docs/framework/kits/quests.m
 - **Strings:** the page's "String keys and namespaces" section: own text is `game.*`; keys in a kit's
   namespace that nobody defines are an unknown-key warning.
 - **Known-issues:** O15 above is reworded for the warning.
+
+### wire
+- **Done (supersedes the docs2 items 1 and 3):** `Goals/server` `wireTarget` sends
+  `Validate.toArray(t.position)` (named positions reach the wire as arrays; also for `setNext` answers
+  through `wireTarget`); Goals `start` logs `ctx.log.warn("[Goals] <warning>")` for each
+  `Validate.warnings(chain, ctx.gameConfig.analytics.funnel)`. Specs: `tests/GoalsWire.spec.luau` (3 of 4
+  fail without the change) and the Boot.spec assertion. The framework file touched is listed at the top.
+- **Not a server wire item:** `def.fallback` is read by the client from its config, not sent by the server;
+  the client `Resolve.vec` fix (docs2 item 2) stays with the client builder.
+- **Page text applied** (perf2's Replication / signals / Goals replacements) and checked against
+  `Quests/server/init.luau` (`progIds`, `prog`, `Progressed(player, questIds)`) and `Goals/server/init.luau`
+  (`onProgressed`, `wantOf`). The "Framework change needed for the funnel warning" bullet in docs2 is now done.
