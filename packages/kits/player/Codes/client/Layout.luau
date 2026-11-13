@@ -1,5 +1,11 @@
 --!strict
 local Layout = {}
+function Layout.input(value: string): string
+	if #value <= 64 then
+		return value
+	end
+	return string.sub(value, 1, (utf8.offset(value, 0, 65) or 65) - 1)
+end
 function Layout.available(height: number, visible: boolean, top: number, keyboardHeight: number): number
 	if not visible then
 		return height

@@ -148,7 +148,7 @@ function Views.Screen(props: any): any
 			LayoutOrder = 1,
 			ref = inputRef,
 			[React.Change.Text] = function(box: TextBox)
-				setInput(string.sub(box.Text, 1, 64))
+				setInput(Layout.input(box.Text))
 			end,
 			[React.Event.FocusLost] = (function(_box: TextBox, enter: boolean)
 				if enter then
