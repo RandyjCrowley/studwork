@@ -163,7 +163,7 @@ renders cosmetic wobble that never replicates.
 | `deliveryContainment` | `"full"` | `"full"`: the object's whole box must be inside the zone box. `"center"`: its pivot must be |
 | `deliveryReachStuds` | `6` | each carrier's accepted position must be inside the zone box grown by this |
 | `pickUpRadius` | `6` | the default for `CarriableDef.pickUpRadius`. Measured from the player's accepted position to the closest point of the object's box |
-| `agreeStuds` | `4` | the raw root must also be within this of the accepted position for pick-up, hand-off and catch |
+| `agree` | `{ baseStuds = 2, sampleAgeSeconds = 0.1, lagSeconds = 0.6 }` | for pick-up, hand-off and catch the raw root must also be within `agreeStuds = baseStuds + max(16, server WalkSpeed) × (sampleAgeSeconds + lagSeconds)` of the accepted position: **13.2 studs** at WalkSpeed 16, 24.4 at 32. `sampleAgeSeconds` is how old an accepted sample can be (Movement's `1 / sampleHz`); `lagSeconds` is a freeze-then-catch-up the accepted sample hasn't seen yet (Movement's `teleport.minLagSeconds`). So a game speed boost doesn't turn into `"disagree"` refusals (probe: largest legitimate gap 9.33 / 18.67 studs at WalkSpeed 16 / 32 on 300 ms with jitter) |
 | `handOffRange` | `8` | adjacent hand-off: giver and receiver accepted positions within this of each other |
 | `throwRange` | `40` | a throw needs the receiver within this. Beyond it, `handOff` is refused (`"tooFar"`) |
 | `throwSpeed` | `40` | studs/s at which a throw leaves the thrower's hold point |
@@ -174,7 +174,8 @@ renders cosmetic wobble that never replicates.
 | `massClasses` | `{ light = { speedFactor = 1, throwable = true }, medium = { speedFactor = 0.85, throwable = true }, heavy = { speedFactor = 0.7, throwable = false } }` | per class: the WalkSpeed factor while carrying, and whether `handOff` may throw |
 | `applyWalkSpeed` | `true` | while carrying, Carry multiplies the carrier's server-side `Humanoid.WalkSpeed` by `speedFactor × (1 − speedPenalty × missingCarriers)`, and divides it back on release |
 | `clamp` | `{ speedSlack = 1.35, maxDtSeconds = 0.5, gripBreakStuds = 12, maxFallSpeed = 200, riseSlack = 1.15 }` | Carry's own displacement clamp (see "Object motion"). Applies with or without Movement |
-| `killMarginStuds` | `50` | the default kill plane for dropped and thrown objects: `FallenPartsDestroyHeight + killMarginStuds` (per carriable: `killY`) |
+| `killMarginStuds` | `50` | the default kill plane for dropped and thrown objects: `FallenPartsDestroyHeight + killMarginStuds` (per carriable: `killY`). It must be at least `½ × Gravity × (sampleSeconds + killHitchSeconds)²` (35.3 at the default Gravity): raise it for Gravity above about 277 |
+| `killHitchSeconds` | `0.5` | how far past the next logic tick the kill plane looks ahead, to cover a server hitch (see "After a drop") |
 | `settle` | `{ speedStuds = 0.5, seconds = 1 }` | a dropped object re-anchors once its server-simulated speed has stayed under `speedStuds` for `seconds` |
 | `dropNoCollideSeconds` | `0.5` | after a drop, `CanCollide` comes back after this grace, so the object can't fling the carriers it overlaps |
 | `collisionGroup` | none | optional collision group assigned to every carriable part (a game sets it so carriables don't collide with characters) |
@@ -373,7 +374,8 @@ numbers"; results inline).
 
 Every range check uses **accepted** positions, plus agreement with the raw root:
 - **With Movement:** `lastValid(player)` must be trusted, and the raw root must be within `agreeStuds`
-  of it. Otherwise the request is refused with `"untrusted"` or `"disagree"`.
+  of it (config `agree`: it scales with the player's server WalkSpeed). Otherwise the request is
+  refused with `"untrusted"` or `"disagree"`.
 - **Without Movement:** the raw root. A teleport-pick-up-teleport-back can then grab the object, but
   the next logic tick's grip break releases it (`Dropped("teleport")`), and the object has moved at
   most one clamp step. It is never taken across the map.
@@ -452,10 +454,17 @@ object pushed, dropped or thrown into a zone doesn't count.
   `settle.speedStuds` for `settle.seconds` is **re-anchored** and becomes `idle`. From then on no
   character can push or fling it. A falling or flying object is server-simulated: clients can collide
   with it but never own it. A game that doesn't want that sets `collisionGroup`.
-- **Kill plane:** every logic tick, for each unanchored object, if its Y is below `killY` the object
-  is returned to its spawn, re-anchored, and `Returned(object, "void")` fires. `killY` defaults to
-  `FallenPartsDestroyHeight + killMarginStuds`, so Carry acts before the engine would destroy the
-  object.
+- **Kill plane (predictive):** every logic tick, for each unanchored object, Carry reads its Y and its
+  server-simulated vertical velocity `vy` (`world.velocityOf`; the object is server-owned). If
+  `y + min(vy, 0) × (sampleSeconds + killHitchSeconds) < killY`, the object is returned to its spawn,
+  re-anchored, and `Returned(object, "void")` fires. `killY` defaults to
+  `FallenPartsDestroyHeight + killMarginStuds`.
+  - The look-ahead covers the next tick plus a server hitch, so a fast fall can't cross the margin
+    between two checks. The margin covers the gravity term over the same look-ahead.
+  - A resting object (`vy = 0`) is compared at its Y, so a floor just above `killY` never voids
+    anything.
+  - Probe: a bare `y < killY` check lost 11–70% of objects falling from 100–5,000 studs with one
+    0.45 s hitch; the predictive check lost none, at Gravity 196.2 and 277.
 - **Destroyed objects:** if game code destroys a carriable, or removes its tag, Carry forgets it.
   `Dropped("removed")` fires if it was held, and its `extra` key is cleared. Carry never recreates an
   Instance.
@@ -482,10 +491,16 @@ object pushed, dropped or thrown into a zone doesn't count.
   - `"runDisqualified"` (the default): Carry subscribes to `RunDisqualified`. That only fires for a game
     that uses runs and the `disqualifyRun` response.
   - `"strike"`: Carry subscribes to `Strike` and acts only when `details.response ~= "log"`. A logged
-    strike never drops an object.
+    strike never drops an object. A game that sets a non-`log` response on `volumeSweep` should know
+    that this mode then also releases a carrier who touches a hazard.
   - `"off"`: no subscription.
 
   Each case calls `releasePlayer(player, "disqualified")`.
+- **Trust follows one rule** (Movement "Response policy"): only a non-`log` response on an integrity
+  check revokes trust, and a `hazard` or `checkpoint` crossing never does. So at Movement's defaults
+  (every response `log`), `untrustedCarrier` never fires because of a strike, and turning Movement on
+  changes nothing about who holds what. A carrier is untrusted only while respawning or before their
+  first sample.
 - **`Carry.releasePlayer(player, reason)`** is the public hook. A game's own anti-cheat, or a game
   wiring Movement itself, calls it. Carry's auto-subscription is optional sugar.
 - **Speed penalty:** enforced by Carry's own clamp (above). Carry never calls `Movement.setSpeedCap`,
@@ -496,8 +511,10 @@ object pushed, dropped or thrown into a zone doesn't count.
 - **Specs, both ways:**
   - Carry with Movement absent: the clamp and grip break hold, the raw-root fallback works, and there
     is no erroring proxy.
-  - Carry with Movement present: an untrusted carrier is released; `RunDisqualified` drops the object
-    under `"runDisqualified"`; a logged `Strike` does not drop it under `"strike"`.
+  - Carry with Movement present: a carrier made untrusted by a non-`log` integrity strike is released;
+    `RunDisqualified` drops the object under `"runDisqualified"`; a logged `Strike` drops nothing,
+    through neither the subscription nor `untrustedCarrier`; a hazard crossing at a non-`log` response
+    doesn't revoke trust, so it doesn't drop the object under `"runDisqualified"` or `"off"`.
   - Movement without Carry: unchanged.
 
 ### Client
@@ -578,11 +595,12 @@ The client part `Carry/client/init.luau` has `client = "Carry"` in `module.luau`
 - **Drops:** rules on the server-computed pose.
 
 **What's caught (each with a planted case):**
-- **Teleporting into a delivery zone:** no `Delivered`. The object's own box isn't in the zone, and
-  the carrier is untrusted.
+- **Teleporting into a delivery zone:** no `Delivered`. The object's own box isn't in the zone (the
+  clamp), and when Movement's `teleport` response is not `log`, the carrier is also untrusted.
 - **Teleport-pick-up-teleport-back:**
-  - with Movement, refused (`"untrusted"`/`"disagree"`/`"tooFar"`);
-  - without Movement, released next tick, and the object moves ≤ one clamp step.
+  - with Movement at a non-`log` `teleport` response, refused (`"untrusted"`/`"disagree"`/`"tooFar"`);
+  - at `log` (the default), or without Movement, released next tick by the grip break, and the object
+    moves ≤ one clamp step.
 - **A sole carrier teleporting with the object:** the slot is released and the object stays put.
 - **Speed-hauling an object above the penalized speed:** the object can't go faster than the clamp,
   and the carrier loses it.
@@ -619,12 +637,12 @@ absorbed by `stretchStuds = 8`.
 | `rise` | `{ speedCap = nil, slackStuds = 1 }` | `speedCap = nil` means it is derived from the server's jump velocity |
 | `arc` | `{ launchSlack = 1.1, gravitySlack = 0.15, heightSlackStuds = 1.5, graceSeconds = 0.2 }` | the jump/fall envelope (below) |
 | `groundCast` | `{ lengthStuds = 12, footprintStuds = 2, groundedSlackStuds = 1.5, skipStuds = 4 }` | the downward Blockcast. Grounded means a hit within `hipHeight + rootHalfHeight + groundedSlackStuds` |
-| `wallSweep` | `{ enabled = true, minStuds = 0.5, minPenetrationStuds = 0.2, edgeMarginStuds = 1, everySamples = 1 }` | the noclip check (below) |
+| `wallSweep` | `{ enabled = true, minStuds = 0.5, minPenetrationStuds = 0.2, edgeMarginStuds = 1, everySamples = 2 }` | the noclip check (below). `everySamples = 2` casts every other sample, from the last cast's position, which halves the wall casts (see "Budget") |
 | `platform` | `{ graceSeconds = 1, ancestorDepth = 3 }` | moving-platform relative motion (below) |
 | `climb` | `{ reachStuds = 3 }` | climbing is accepted only next to a `TrussPart` or a `climbable`-tagged part |
 | `volumes` | `{}` | `{ [tag]: "hazard" \| "noEntry" \| "checkpoint" \| "platform" \| "climbable" }` |
 | `anchor` | `{ reachStuds = 6, timeoutSeconds = 2, retries = 2 }` | server-move anchors (below) |
-| `respawn` | `{ settleSamples = 2, settleStuds = 0.5, maxSettleSeconds = 3 }` | the new character's first settled sample (below) |
+| `respawn` | `{ settleSamples = 2, settleStuds = 0.5, maxSettleSeconds = 3 }` | the respawn window (below): when a new character's sample that disagrees with the server's spawn placement counts as settled, and so strikes |
 | `trustAfterCleanSamples` | `3` | clean samples after a strike before `lastValid` advances again |
 | `response` | `"log"` | `"log" \| "strike" \| "resetPosition" \| "disqualifyRun"` |
 | `responses` | `{}` | per-check overrides, `{ [CheckName]: response }`. The config form of `setResponse` |
@@ -637,9 +655,10 @@ absorbed by `stretchStuds = 8`.
 
 Defaults, a player with server WalkSpeed 16 and JumpPower 50 (jump velocity 50), Gravity 196.2,
 ping 0.30 s round trip, dt 0.1 s. Results come from the design math probe: a Lune model of exactly these
-formulas. It sends client snapshots at 60 Hz with 0.15 s one-way latency plus noise, delivered in order.
-It adds freeze-then-catch-up spikes of 0.1–0.3 s, plus 0.5 s for one in five, and 0.45 s server hitches
-through a copy of the framework's ticker (21 checks, 0 failed).
+formulas, including the cheap path's still-player skip. It sends client snapshots at 60 Hz with 0.15 s
+one-way latency plus noise, delivered in order. It adds freeze-then-catch-up spikes of 0.1–0.3 s, plus
+0.5 s for one in five, and 0.45 s server hitches through a copy of the framework's ticker. It also models
+deaths, spawns and server moves (52 checks, 0 failed).
 
 | Quantity | Formula | Value |
 |---|---|---|
@@ -647,7 +666,9 @@ through a copy of the framework's ticker (21 checks, 0 failed).
 | effective speed cap | `max(16, WalkSpeed) × 1.15` | **18.40 studs/s** |
 | teleport lag | `max(lagAllowance, 0.6)` | **0.60 s** (0.75 at the clamp) |
 | **teleport cap** (horizontal, per sample) | `effCap × (dt + teleportLag) + 1.0 + platformSpeed × teleportLag` | **13.88 studs** at dt 0.1 (16.64 at lag 0.75) |
-| **speed window** (horizontal, last 4 s) | path length ≤ `effCap × (span + lagAllowance) + 1.0 + platformSpeed × lagAllowance` | **82.88 studs per 4 s = 20.72 studs/s average** (88.40 = 22.10/s at lag 0.75). A sustained 1.5× (24 studs/s) exceeds both |
+| **speed window** (horizontal, last 4 s) | path length ≤ `effCap × (span + teleportLag) + 1.0 + platformSpeed × teleportLag` (the same floored lag as the teleport cap, never plain `lagAllowance`) | **85.64 studs per 4 s = 21.41 studs/s average** (88.40 = 22.10/s at lag 0.75). A sustained 1.5× (24 studs/s, 96 per 4 s) exceeds both |
+| **descent bound** (per sample, part of the teleport check) | `dy ≥ −(vDown × T + ½ × g'' × T² + 1.0 + platformDownSpeed × T)`, `T = dt + teleportLag`, `g'' = Gravity × (1 + 0.15)`, `vDown = 0` if the previous sample was grounded, else `g'' × ((t − groundAt) + teleportLag)` | **56.28 studs** per sample from standing at dt 0.1 (308.98 after 1 s airborne). A failure is `Strike("teleport", { descent = true })` |
+| **respawn envelope** (respawn window only) | `horizontal ≤ anchor.reachStuds + effCap × e`, `−(reachStuds + ½ × g'' × e²) ≤ dy ≤ reachStuds + apex allowance`, `e = min(t − refAt, teleportLag)`, measured from the server-authored position | **6 → 17.04 studs** horizontal, **+16.57 / −6 → −46.61 studs** vertical |
 | **rise cap** (per sample) | `max(jumpVelocity, WalkSpeed) × 1.1 × 1.15 × (dt + teleportLag) + 1.0` | **45.27 studs** at dt 0.1 |
 | arc launch speed | `vJ' = max(jumpVelocity, WalkSpeed) × 1.1 + max(0, platform vertical speed)` | 55 studs/s |
 | arc gravity | `g' = Gravity × (1 − 0.15)` | 166.77 studs/s² |
@@ -657,9 +678,18 @@ through a copy of the framework's ticker (21 checks, 0 failed).
 **Why these hold (the bounds the probe checks):**
 - **The speed window can't false-positive.** Replication is in order, so consecutive samples are chords
   of the true path between non-decreasing true times. Their summed length over the window is at most
-  `trueSpeed × (span + Δlatency)`. The threshold covers `Δlatency ≤ lagAllowance` with 15% to spare.
+  `trueSpeed × (span + Δlatency)`. The threshold covers `Δlatency ≤ teleportLag` with 15% to spare.
+  It must be `teleportLag` (at least 0.6 s), not `lagAllowance` (0.25 s at low ping): the window is
+  empty after a still spell (the cheap path writes nothing), after a strike and after a respawn, so the
+  first moving sample *is* the window, and a 0.5 s freeze as the player starts walking puts up to
+  9.6 studs in it. With plain `lagAllowance` the probe's stop-and-go walker struck in 11 of 200 seeds at
+  ping 0.05; with `teleportLag`, 0.
+- **The descent bound** covers a fall that began just after the previous sample and was seen across a
+  freeze of up to `teleportLag`, at 15% more than server gravity, so any real fall (the probe: ledges of
+  10–500 studs, jumps) passes. A teleport down through a floor is caught once it exceeds the bound.
 - **The teleport cap** covers a freeze of up to `teleportLag` (0.6 s) in one sample.
-- **A 1.5× hack** sustained over 4 s exceeds `1.15 × (4 + 0.75) / 4 = 1.37×`, even at the ping clamp.
+- **A 1.5× hack** sustained over 4 s exceeds `1.15 × (4 + 0.75) / 4 = 1.37×`, even at the ping clamp
+  (`1.15 × 4.6 / 4 = 1.32×` at the defaults).
 - **The arc** lower-bounds the true time since takeoff by `(t − firstAirborne) − teleportLag − grace`,
   so a frozen view of a real jump stays under the envelope.
 
@@ -670,16 +700,23 @@ through a copy of the framework's ticker (21 checks, 0 failed).
 | (a) 300 ms RTT + jitter (0.1–0.3 s freezes, 0.5 s spikes) + server hitches, walking, 200 seeds × 60 s | **0 strikes** |
 | same, walking and jumping, at reported ping 0.30 and 0.05 s, 200 seeds × 60 s each | 0 strikes |
 | low reported ping (lag clamps to 0.25) with 0.5 s freezes, walking | 0 strikes |
+| stop-and-go walker (stands 4.5–6 s, walks 1–3 s) with the still-player skip, ping 0.05 and 0.30, 200 seeds × 60 s each; also on a 30 studs/s platform | 0 strikes (11 strike seeds with the window on plain `lagAllowance`) |
+| walk off a 500-stud ledge (2.3 s free fall), ping 0.05 | 0 strikes (descent bound) |
+| die, `RespawnTime` 5, spawn 2 studs up, walk away at once, at 300 ms and 20 ms; also a Plot-style `PivotTo` in the same frame or 0.05–1.0 s later | 0 strikes, every spawn accepted by arrival |
 | walk off a 10, 20 or 60-stud ledge (fall arc) | 0 strikes |
 | riding a 30 studs/s moving platform (relative motion) with jitter | 0 strikes |
 | hitch catch-up burst (the nominal-`dt` reading was 85 studs/s) | 0 strikes, 4 zero-dt calls skipped |
 | **(b) 10-stud teleport past a 0.5-stud hazard** | **caught by the volume sweep 50/50**. The teleport cap alone catches 0/50, by design (10 < 13.88) |
 | 10-stud hop over the hazard after walking up to it | volume sweep 50/50 |
 | in-place 25-stud teleport, no volume between | teleport cap 50/50 |
-| **(c) sustained 1.5× speed hack**, ping 0.3 / 1.0 (lag 0.45 / 0.75) | **speed window 50/50 each**. First strike after 2.18 s mean (5.72 worst) / 3.15 s mean (3.62 worst) |
+| **(c) sustained 1.5× speed hack**, ping 0.3 / 1.0 (lag 0.45 / 0.75) | **speed window 50/50 each**. First strike after 2.77 s mean (6.22 worst) / 3.15 s mean (3.62 worst) |
 | hover across a 40-stud gap at constant height | noGround 50/50 |
 | fly hack (rising 5 studs/s, drifting 12 studs/s) | riseSpeed/noGround 50/50 |
-| 200-stud teleport | exactly 1 strike, no storm, trusted again after 3 clean samples |
+| 200-stud teleport (`responses.teleport = "strike"`) | exactly 1 strike, no storm, trusted again after 3 clean samples |
+| straight-down teleport of 60, 80 or 200 studs from standing | descent bound 50/50 each (0/50 for 80 studs with the bound off) |
+| **reset, then teleport 30–60 studs (or 200 down) as the new character arrives**, at 300 ms and 20 ms | **struck 50/50 in every case**: by the respawn envelope when the cheat replicates before the first sample, otherwise by the normal checks after the window ends at the spawn |
+| logged teleport / logged 1.5× hack / hazard crossing at `strike` | recorded, trust kept (the trust rule, "Response policy") |
+| `noEntry` crossing at `strike` / any integrity check at `strike` | trust revoked |
 
 ### Per-player state (frozen)
 
@@ -690,9 +727,12 @@ type PlayerState = {
   trusted: boolean, cleanStreak: number,
   ring: <fixed arrays>, ringSum: number, platformSum: vector,  -- speed window, no per-sample allocation
   grounded: boolean, y0: number, airAt: number?,               -- arc state
+  groundAt: number,                  -- last grounded sample's time (descent bound); strikes don't reset it
   platform: { inst: any, cf: CF, at: number, velocity: vector }?, platformLeftAt: number?,
   anchor: { target: CF, issuedAt: number, mine: boolean, retries: number, oldBase: vector }?,
-  exemptUntil: number, respawning: boolean, lastCastAt: vector?, ping: number, pingAt: number,
+  exemptUntil: number, respawning: boolean, lastCastAt: vector?, wallFrom: vector?, wallCount: number,
+  spawnRefs: { { pos: vector, at: number } }?, settleCount: number, settlePrev: vector?, -- respawn window
+  ping: number, pingAt: number,
   run: { id: string, startedAt: number }?, strikes: { Strike }, samples: <ring of samplesKept>,
 }
 ```
@@ -700,33 +740,45 @@ type PlayerState = {
 - **A clean sample** moves `base` to it and increments `cleanStreak`. If the player is `trusted`,
   `accepted` moves there too. If not, and `cleanStreak ≥ trustAfterCleanSamples`, the player becomes
   `trusted` again and `accepted` moves.
-- **A struck sample** moves `base` to it too: the re-baseline means strikes don't storm. It also sets
-  `trusted = false` and `cleanStreak = 0`, and clears the speed window. It does **not** move
-  `accepted`.
+- **A struck sample** (any failed check, whatever its response) moves `base` to it too: the re-baseline
+  means strikes don't storm. It clears the speed window and re-baselines the arc (`y0`, `airAt`; not
+  `groundAt`).
+  - If a failure on it **revokes trust** ("Response policy": a non-`log` response on an integrity
+    check), it also sets `trusted = false` and `cleanStreak = 0`, and does **not** move `accepted`.
+  - Otherwise (every failure on it is `log`, or a `hazard` crossing) it counts as clean for trust:
+    `accepted` follows as above.
 - **An anchor clearing** (a server move landed) moves `base` and `accepted` there and sets
   `trusted = true`.
 - **Before the first sample**, and while respawning, `lastValid` returns `(nil, false)`.
+- **Re-baselines** (an anchor clearing, the end of the respawn window, `exempt` ending, flag on) also
+  reset `groundAt` to that sample and clear `wallFrom`.
 
 ### Sampling
 
 - **When:** `ctx.lifecycle.onTick(1 / (sampleHz × staggerBuckets))`. Each call samples one bucket
   (`userId % staggerBuckets`). Each player's `dt` comes from `world.clock()`, and zero-dt calls are
   skipped.
-- **Who is skipped:** a player with no character, no root, a root outside Workspace, a `Dead` humanoid,
-  or `respawning`. They are simply not sampled.
+- **Who is skipped:** a player with no character, no root, a root outside Workspace, or a `Dead`
+  humanoid. They are simply not sampled. A `respawning` player with a new character is sampled only for
+  the respawn rule ("Exemptions", Respawn): no other check runs.
 - **A sample** is `rootOf(player)` (position plus CF), a cached `humanoidFacts` (WalkSpeed, jump
   velocity, hip height; re-read with the ping), and the ground cast when it isn't skipped.
 - **What is never read:** `AssemblyLinearVelocity` of a character, and Humanoid state as a trust
   signal.
 - **Cheap path** (a design requirement):
-  - A still player (horizontal move < 0.01 studs, |dy| < 0.01) costs one read and a compare: no
-    window write, no cast, no sweep.
+  - A still player (horizontal move < 0.01 studs, |dy| < 0.01) **who was grounded at the previous
+    sample** costs one read and a compare: no window write, no cast, no sweep. A still player in the air
+    still runs the arc check (pure math, no cast), or hovering in place would be free (probe: hover
+    still over a gap, `noGround` 50/50).
   - **Ground cast** is skipped only when the previous sample was grounded on a non-platform part,
     |dy| < 0.05, and the player is within `groundCast.skipStuds` (4) of the last cast's position. A hover
     hack drifting off a ledge is therefore re-cast within 4 studs. This is stricter than "skip while
     grounded and level", which would let a level hover drift forever.
-  - **Wall cast** is skipped below `wallSweep.minStuds` of horizontal travel, and runs every
-    `everySamples` samples (the budget knob).
+  - **Wall cast** runs on every `everySamples`-th sample (default 2), from `wallFrom` (the position of
+    the last wall cast, or the last re-baseline) to the sample, so the skipped sample's segment is still
+    swept; it is skipped below `wallSweep.minStuds` of horizontal travel from `wallFrom`. Tradeoff: a
+    noclip is caught up to one sample (0.1 s) later, and the longer chord can cut a sharper legitimate
+    turn, which the parallel-face and edge-margin rules already ignore.
   - The volume sweep is analytic, against cached boxes, with a segment-box broad-phase reject: zero
     engine queries.
   - No table is allocated per sample (fixed rings, `vector` math).
@@ -736,11 +788,11 @@ type PlayerState = {
 
 | Check (`CheckName`) | Rule | Legitimate exemption |
 |---|---|---|
-| **`speed`** | sliding window (Worked numbers): path length of horizontal segments off platforms, plus the net relative displacement on platforms, over the last `speedWindowSeconds` > the limit | lag allowance (ping-aware). Base speed follows server WalkSpeed. Platforms are measured relatively |
-| **`teleport`** | one sample's horizontal displacement (relative to a platform or seat if on one) > the teleport cap | sized for zero false positives (freezes up to 0.6 s). Server moves anchor instead (below) |
-| **`volumeSweep`** | the segment `base → sample` (platform-relative start if on one) intersects a cached `hazard` or `noEntry` box: an **exact analytic segment-vs-OBB slab test** (segment moved into the volume's local space, then slabs). Fires `VolumeCrossed` for **every** kind, `checkpoint` included, and a strike only for `hazard`/`noEntry` | none. A crossing between samples counts as passing through. A real player who walks into a hazard has really touched it: that is the hazard rule working, not a false positive (a game sets `responses.volumeSweep = "log"` if its hazards are routine) |
+| **`speed`** | sliding window (Worked numbers): path length of horizontal segments off platforms, plus the net relative displacement on platforms, over the last `speedWindowSeconds` > the limit | the lag term is `teleportLag` (ping-aware, floored at 0.6 s, so an empty window survives a freeze). Base speed follows server WalkSpeed. Platforms are measured relatively |
+| **`teleport`** | one sample's horizontal displacement (relative to a platform or seat if on one) > the teleport cap, **or** its drop below the descent bound (`details.descent = true`), **or** a respawn that settles away from the server's spawn placement (`details.respawn = true`) | sized for zero false positives (freezes up to 0.6 s; any gravity-consistent fall). Server moves anchor instead (below) |
+| **`volumeSweep`** | the segment `base → sample` (platform-relative start if on one) intersects a cached `hazard` or `noEntry` box: an **exact analytic segment-vs-OBB slab test** (segment moved into the volume's local space, then slabs). Fires `VolumeCrossed` for **every** kind, `checkpoint` included, and a strike only for `hazard`/`noEntry`. Only a `noEntry` crossing can revoke trust ("Response policy") | none. A crossing between samples counts as passing through. A real player who walks into a hazard has really touched it: that is the hazard rule working, not a false positive (a game sets `responses.volumeSweep = "log"` if its hazards are routine) |
 | **`noGround`** | airborne (no ground-cast hit within grounded distance) and `y > maxY` of the arc envelope while not rising | the envelope (Worked numbers): any jump the server's Humanoid allows, any gravity-consistent fall of any length. Verified climbing (below). Verified seat (below) |
-| **`wallSweep`** | a thin ray at root height from `base` to the sample, with `RaycastParams.CollisionGroup` set to the character's group and every character and carriable excluded. It hits a face, and a reverse ray hits a **parallel** face (dot ≤ −0.9), so a slab was crossed. The penetration is ≥ `minPenetrationStuds`, and the entry point is ≥ `edgeMarginStuds` from the entry face's edges (from `boundsOf`). Grazing, corner cuts and walking round a thin wall's end don't count | none. Client-only doors or parts must be non-colliding on the server too (a content rule; known issue) |
+| **`wallSweep`** | a thin ray at root height from `wallFrom` to the sample (every `everySamples`-th sample, "Cheap path"), with `RaycastParams.CollisionGroup` set to the character's group and every character and carriable excluded. It hits a face, and a reverse ray hits a **parallel** face (dot ≤ −0.9), so a slab was crossed. The penetration is ≥ `minPenetrationStuds`, and the entry point is ≥ `edgeMarginStuds` from the entry face's edges (from `boundsOf`). Grazing, corner cuts and walking round a thin wall's end don't count | none. Client-only doors or parts must be non-colliding on the server too (a content rule; known issue) |
 | **`riseSpeed`** | one sample's upward displacement > the rise cap, **or** `y > maxY` while rising | the same envelope. Platform vertical speed. Verified climbing |
 
 ### Exemptions
@@ -796,15 +848,36 @@ state, not "standing on a platform", and grants nothing.
     next sample re-baselines with `Strike("teleport", { anchorTimeout = true })`.
   - `exempt(player, seconds, reason)` suspends every check for that long (a cutscene, or a launcher a
     game builds). The next sample after it re-baselines without comparing.
-- **Respawn:**
+- **Respawn** (a respawn is not a free teleport):
   - `onCharacter("died")` or `onCharacter("removing")` sets `respawning`: no checks, and `lastValid`
     returns `(nil, false)`. This holds whatever `Players.RespawnTime` is.
-  - **Every** `onCharacter("added")` (deaths, `LoadCharacter`, the void) keeps `respawning` until the
-    **first settled sample**: the root is in Workspace, the humanoid is alive, and it has moved less
-    than `settleStuds` over `settleSamples` consecutive samples, or `maxSettleSeconds` has passed.
-  - That position becomes the new base and `accepted`, with the player trusted. Plot's spawn
-    `PivotTo` lands inside this window, so the baseline is the plot, not the spawn location. Nothing is
-    ever re-issued for a respawn.
+  - **Every** `onCharacter("added")` (deaths, `LoadCharacter`, the void) keeps `respawning` and starts
+    `spawnRefs` with the **server-authored** root position: the root read in the `added` handler, which
+    is the engine's server-side spawn placement (verify in Studio, see the checks list). Each
+    `onServerMove` while respawning (Plot's spawn `PivotTo`) appends its target. The client can't
+    author either.
+  - Each sample while respawning is tested against the **respawn envelope** of the latest
+    `spawnRefs` entry (Worked numbers: `anchor.reachStuds` plus what the player could have walked or
+    fallen since that position was set, with the elapsed time capped at `teleportLag` so waiting buys
+    nothing):
+    - **Inside:** the window ends (an *arrival*). The volume sweep runs from the server position to
+      the sample (so a crossing during the window still counts), then the sample becomes `base` and
+      `accepted`, trusted.
+    - **Inside an earlier entry's envelope only:** a stale sample (the client hasn't received the latest
+      server move yet). Keep waiting.
+    - **Outside every envelope:** if it has **settled** (moved less than `settleStuds` over
+      `settleSamples` consecutive samples, or `maxSettleSeconds` passed since the latest entry), fire
+      `Strike("teleport", { respawn = true })` and re-baseline there (the struck-sample rule in "Per-player state"): `base` moves to the
+      sample; if the response revokes trust, `accepted` is the server position and the player is
+      untrusted until `trustAfterCleanSamples` clean samples; under `log` it is accepted, trusted.
+      Until it settles, keep waiting.
+  - A legitimate spawn arrives on its first sample (probe: 0 strikes across 1,000 respawns, including
+    walking away at once and a Plot `PivotTo`). A Plot `PivotTo` after the window ended opens a normal
+    anchor (below). Nothing is ever re-issued for a respawn.
+  - **The exploit this closes:** reset the character, teleport as it arrives, stand still. Before this
+    rule the first settled sample became trusted wherever it was; now it strikes (probe: 50/50 at
+    300 ms and 20 ms, by the envelope when the cheat replicates before the first sample, otherwise by
+    the normal checks after an arrival at the spawn).
 
 ### Data and replication
 
@@ -824,7 +897,7 @@ export type MovementAPI = {
   teleport: (player: Player, cframe: CFrame) -> (),
   exempt: (player: Player, seconds: number?, reason: string) -> (),
   strikes: (player: Player) -> { Strike },                            -- frozen copy, every recorded failure incl. "log"
-  lastValid: (player: Player) -> (CFrame?, boolean),                  -- (accepted, trusted); nil before the first settled sample
+  lastValid: (player: Player) -> (CFrame?, boolean),                  -- (accepted, trusted); nil before the first sample and while respawning
   velocity: (player: Player) -> Vector3?,                             -- from the last two accepted samples (throw aim)
   registerVolume: (tag: string, kind: VolumeKind) -> (),
   registerPlatformSource: (fn: (part: BasePart, t: number) -> Vector3) -> (),  -- optional; client-simulated platforms only
@@ -852,12 +925,26 @@ api.signals.VolumeCrossed(player: Player, kind: VolumeKind, volume: Instance)   
 
 Every failure is recorded in `strikes()` with its `response`, and fires `Strike`. Then:
 
-| Response | Records | Counts for `endRun.eligible` | Counts toward a kick | Extra effect |
-|---|---|---|---|---|
-| `log` (default) | yes | **no** | **no** | none: turning Movement on never changes gameplay |
-| `strike` | yes | yes | yes | none |
-| `resetPosition` | yes | yes | yes | `teleport(player, accepted)`, which opens a `mine` anchor |
-| `disqualifyRun` | yes | yes | yes | ends the open run's eligibility. `RunDisqualified` fires once per run |
+| Response | Records | Counts for `endRun.eligible` | Counts toward a kick | Revokes trust | Extra effect |
+|---|---|---|---|---|---|
+| `log` (default) | yes | **no** | **no** | **never** | none |
+| `strike` | yes | yes | yes | integrity checks only (below) | none |
+| `resetPosition` | yes | yes | yes | integrity checks only | `teleport(player, accepted)`, which opens a `mine` anchor |
+| `disqualifyRun` | yes | yes | yes | integrity checks only | ends the open run's eligibility. `RunDisqualified` fires once per run |
+
+**The trust rule (one rule, used everywhere):** a failure revokes trust (`trusted = false`, so
+`lastValid` is untrusted until `trustAfterCleanSamples` clean samples) **only** when the check's
+configured response is `strike`, `resetPosition` or `disqualifyRun`, **and** the check is an integrity
+check: `teleport` (including descent and respawn), `speed`, `wallSweep`, `noGround`, `riseSpeed`, or a
+`volumeSweep` crossing of a **`noEntry`** volume. A `log` response never revokes trust. A `hazard` or
+`checkpoint` crossing never revokes trust on its own, whatever the response: it is a gameplay signal,
+not a position-integrity fault. A `noEntry` crossing is treated as an integrity fault because those
+volumes mark places a legitimate player can't reach (out of bounds, behind walls), so a position there
+shouldn't count for pick-up or delivery.
+
+So at the defaults (every response `log`), turning Movement on changes no gameplay: nothing is
+disqualified, kicked, reset or made untrusted. Its only effects are records, signals, and Carry using
+accepted positions instead of raw roots.
 
 - `endRun.eligible` means no non-`log` entry since `startRun`.
 - The kick fires when non-`log` entries within `strikeDecaySeconds` reach `maxStrikesBeforeKick` (if it
@@ -873,8 +960,10 @@ is a userId argument. It is registered only when `ctx.isStudio`.
 
 - **Flag off:** no sampling, no strikes. `lastValid` returns `(nil, false)` (so Carry falls back to its
   own clamp only).
-- **Flag on again:** every player gets a fresh baseline (the respawn-settle rule), so nobody is
-  compared against a stale position.
+- **Flag on again:** every player's next sample becomes a fresh, trusted baseline (`base`,
+  `accepted`, `groundAt`), so nobody is compared against a stale position. There is no server position
+  to compare it with, and turning a flag on is a server action, so no envelope applies. A player who
+  is mid-respawn keeps the respawn rule.
 - **Leaving:** state is dropped in `onPlayerRemoving`, and an open run fires `RunDisqualified("left")`.
 - **Rejoining:** a fresh baseline, no strikes.
 
@@ -895,19 +984,27 @@ is a userId argument. It is registered only when `ctx.isStudio`.
   (planted: 25 studs).
 - **Floating or hovering over a gap** longer than a legal jump: `noGround` (the arc envelope). It is
   detected about 1.3–1.5 s into the hover.
-- **Speed-walking or speed hacks:** the 4 s window. A sustained 1.5× is caught within about 2–6 s, even
-  with ping inflated to the clamp.
+- **Speed-walking or speed hacks:** the 4 s window. A sustained 1.5× is caught within about 2–6.5 s,
+  even with ping inflated to the clamp.
 - **Noclip through a wall:** `wallSweep` (slab crossed, not grazed).
 - **Fly hacks:** `riseSpeed`/`noGround`. That includes a `PlatformStand` or forged-`Climbing` fly, since
   no Humanoid state exempts anything.
 - **Entering a `noEntry` volume, or teleporting past a checkpoint:** the volume sweep. A checkpoint
   counts as passed through `VolumeCrossed`.
+- **Teleporting down through a floor:** the descent bound, once the drop exceeds it (56 studs per
+  sample from standing at the defaults).
+- **A respawn used as a teleport** (reset, move as the new character arrives): the respawn envelope,
+  or the normal checks after the window ends at the spawn.
 
 **What isn't caught, honestly:**
 - **Sub-sample teleport-and-back** (out and back within 0.1 s): it is never sampled. Raising `sampleHz`
   narrows the window at proportional cost.
 - **A hop shorter than the teleport cap** (about 14 studs at 300 ms) **that crosses no tagged volume**.
-  Repeated hops add up in the speed window and get caught. A single one doesn't.
+  Repeated hops add up in the speed window and get caught. A single one doesn't. The same holds for a
+  hop inside the respawn envelope (at most about 17 studs, once per spawn).
+- **A drop shorter than the descent bound** (about 56 studs per sample from standing, more across a
+  server hitch or while already falling) **that crosses no tagged volume**, such as a short drop through
+  a floor. `wallSweep` is horizontal, so it doesn't see vertical noclip.
 - **Short speed bursts** (shorter than the window) below the teleport cap.
 - **A speed hack that only runs in circles** at under 1.37×.
 - **A client-owned vehicle's own motion:** the seat-relative check covers the rider, not the vehicle.
@@ -964,15 +1061,21 @@ counted", so they are.
 - With every player walking: about **0.16 ms** for Movement (50 × 10 Hz), against 0.52–0.56 ms for a
   naive sample that allocates and runs every check.
 - Carry's 12×4 tick plus 30 Hz motion adds about **0.011 ms**.
-- Engine calls per bench tick: about 167 ground casts, 500 wall casts and 360 CFrame writes. They are
-  unpriced in that probe.
+- Engine calls per bench tick, **with the shipped default `wallSweep.everySamples = 2`**: about 167
+  ground casts, **250** wall casts (500 at `everySamples = 1`) and 360 CFrame writes, so about 417
+  casts and 360 writes. They are unpriced in that probe.
 
-That already uses most of the 0.188 ms headroom before engine calls are priced. **If the built code
-still misses 1.128 ms after two honest optimization passes, that is a known issue**,
-with these knobs named:
-- `wallSweep.everySamples` (2 halves the wall casts);
+**What that means for the 1.128 ms target:** the Luau part (about 0.17 ms) already uses most of the
+0.188 ms headroom, leaving about 0.017 ms for the engine calls. That holds only if a cast and a write
+cost about 0.02 µs each, far below what a `Raycast` typically costs. So the target is **likely missed
+by the engine-call price** even with `everySamples = 2`, and Phase 1 must measure that price in Studio
+first (Engine facts, item 2), before tuning. Shipping `everySamples = 2` now removes the largest single
+term (250 casts) without weakening the check ("Cheap path"). **If the built code still misses
+1.128 ms after two honest optimization passes, that is a known issue**, with these knobs named, in
+this order:
+- `wallSweep.everySamples` (3 cuts the wall casts to about 167);
 - `groundCast.skipStuds`;
-- `motionHz`;
+- `motionHz` (20 cuts the writes to 240);
 - `sampleHz`.
 
 ## Overrides
@@ -996,11 +1099,16 @@ Both modules follow the five override levels (`docs/philosophy.md` §2, module-a
 These go into the Studio block, with a screenshot or log line each:
 1. `root:GetPropertyChangedSignal("CFrame")` fires on the server for a server `PivotTo` or `CFrame`
    write, and **not** for the owner's physics replication. If it does fire for replication, the
-   fallback is: Plot spawns are covered by the respawn-settle window, and other games' teleports must
-   call `Movement.teleport`/`exempt`. That becomes a known-issue entry.
+   fallback is: games' teleports, including a spawn `PivotTo` after `CharacterAdded`, must call
+   `Movement.teleport`/`exempt`, or they strike once (`teleport`, `respawn = true` inside the respawn
+   window) and re-baseline. That becomes a known-issue entry.
 2. The per-call cost of `Raycast`, `Blockcast` and an anchored `CFrame` write (1,000 each, `os.clock`),
    fed into the bench pricing.
 3. A `SeatWeld` is server-created and `Part1` is the root, for both `Seat` and `VehicleSeat`.
 4. `GetNetworkPing` reflects Studio's network simulator at 300 ms.
 5. An anchored carried object driven at `motionHz = 30` looks smooth to a second client at 300 ms
    (screenshot or recording; the hand check on real phones stays a user check).
+6. In a `CharacterAdded` handler on the server, the character's root is already at the engine's spawn
+   placement (the respawn rule's first server-authored position). If Studio shows the engine moves it
+   later, the fallback is to read that position on the first `Heartbeat` after `added` instead. The
+   client can't have replicated a move by then, because it hasn't received the character yet.

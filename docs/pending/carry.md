@@ -124,9 +124,14 @@ Docs relied on:
 - **Clock:** time comes from the module's own monotonic clock (`os.clock`), not the ticker's nominal
   `dt`.
 - **Speed:** a 4 s sliding window with a ping-aware lag allowance,
-  `clamp(ping + 0.15, 0.25, 0.75)` seconds.
-- **Teleports:** a per-sample cap sized for zero false positives. A short teleport past a tagged
-  volume is caught by an exact analytic path sweep.
+  `clamp(ping + 0.15, 0.25, 0.75)` seconds, floored at 0.6 s for the window and the teleport cap alike
+  (an empty window must survive a 0.5 s freeze).
+- **Teleports:** a per-sample cap sized for zero false positives, plus a descent bound derived from
+  server gravity. A short teleport past a tagged volume is caught by an exact analytic path sweep.
+- **Respawns:** the new character is compared with the server's spawn placement (or a later server
+  move), so a respawn is not a free teleport.
+- **Trust:** only a non-`log` response on an integrity check revokes trust. A `hazard`/`checkpoint`
+  crossing never does, so at the defaults (`log`) Movement changes no gameplay.
 - **Seats:** exempt only with a server-side `SeatWeld` to the root, then checked relative to the seat.
 - **Climbing:** accepted only next to a `TrussPart` or a tagged climbable part.
 - **Platforms:** measured relative to the tagged platform's server CFrame.
@@ -303,6 +308,11 @@ strikes. That is about 14 studs per sample at the defaults (`docs/framework/kits
 numbers"). A single shorter hop is caught only if it crosses a `hazard`, `noEntry` or `checkpoint`
 volume (the path sweep is exact). Repeated hops add up in the 4 s speed window and are caught there.
 Tag the volumes that matter.
+
+The same holds for a single hop inside the respawn envelope (at most about 17 studs, once per spawn),
+and for a drop shorter than the descent bound (about 56 studs per sample from standing, more across a
+server hitch or while already falling), such as a short drop through a floor: the wall sweep is
+horizontal, so it doesn't see vertical noclip.
 
 ### Movement content rules: server-side doors, tagged platforms, gravity (v1.8.0)
 
