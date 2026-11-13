@@ -26,9 +26,17 @@ export type HumanoidFacts = {
 	hipHeight: number,
 	rootHalfHeight: number,
 	state: string, -- informational only, never an exemption
+	collisionGroup: string?, -- the root part's CollisionGroup: Movement's casts use it as the character's group
 }
 export type Hit = { instance: any, position: vector, normal: vector, distance: number }
-export type CastOpts = { exclude: { any }?, collisionGroup: string?, ignoreCharacters: boolean? }
+-- respectCanCollide: skip CanCollide = false parts (RaycastParams.RespectCanCollide; the engine default is false,
+-- so a plain cast hits every CanQuery = true part, colliding or not)
+export type CastOpts = {
+	exclude: { any }?,
+	collisionGroup: string?,
+	ignoreCharacters: boolean?,
+	respectCanCollide: boolean?,
+}
 export type World = {
 	clock: () -> number, -- monotonic seconds (live: os.clock())
 	players: () -> { Player },
@@ -55,6 +63,7 @@ export type World = {
 	anchor: (inst: any) -> (),
 	unanchor: (inst: any) -> (),
 	setCollide: (inst: any, on: boolean) -> (),
+	setQuery: (inst: any, on: boolean) -> (), -- CanQuery: off = invisible to every raycast and spatial query
 	setCollisionGroup: (inst: any, group: string) -> (),
 	velocityOf: (inst: any) -> vector,
 	setVelocity: (inst: any, v: vector) -> (),
@@ -173,6 +182,7 @@ function World.live(): World?
 				hipHeight = humanoid.HipHeight,
 				rootHalfHeight = root.Size.Y / 2,
 				state = state.Name,
+				collisionGroup = root.CollisionGroup,
 			}
 		end,
 		seatOf = unused("seatOf"),
@@ -279,6 +289,11 @@ function World.live(): World?
 		setCollide = function(inst: any, on: boolean)
 			for _, part in partsOf(inst) do
 				part.CanCollide = on
+			end
+		end,
+		setQuery = function(inst: any, on: boolean)
+			for _, part in partsOf(inst) do
+				part.CanQuery = on
 			end
 		end,
 		setCollisionGroup = function(inst: any, group: string)

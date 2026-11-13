@@ -26,9 +26,17 @@ export type HumanoidFacts = {
 	hipHeight: number,
 	rootHalfHeight: number,
 	state: string, -- informational only, never an exemption
+	collisionGroup: string?, -- the root part's CollisionGroup: Movement's casts use it as the character's group
 }
 export type Hit = { instance: any, position: vector, normal: vector, distance: number }
-export type CastOpts = { exclude: { any }?, collisionGroup: string?, ignoreCharacters: boolean? }
+-- respectCanCollide: skip CanCollide = false parts (RaycastParams.RespectCanCollide; the engine default is false,
+-- so a plain cast hits every CanQuery = true part, colliding or not)
+export type CastOpts = {
+	exclude: { any }?,
+	collisionGroup: string?,
+	ignoreCharacters: boolean?,
+	respectCanCollide: boolean?,
+}
 export type World = {
 	clock: () -> number, -- monotonic seconds (live: os.clock())
 	players: () -> { Player },
@@ -55,6 +63,7 @@ export type World = {
 	anchor: (inst: any) -> (),
 	unanchor: (inst: any) -> (),
 	setCollide: (inst: any, on: boolean) -> (),
+	setQuery: (inst: any, on: boolean) -> (), -- CanQuery: off = invisible to every raycast and spatial query
 	setCollisionGroup: (inst: any, group: string) -> (),
 	velocityOf: (inst: any) -> vector,
 	setVelocity: (inst: any, v: vector) -> (),
@@ -144,6 +153,9 @@ local function castParams(opts: CastOpts): any
 		end
 	end
 	params.FilterDescendantsInstances = exclude
+	if opts.respectCanCollide then
+		params.RespectCanCollide = true
+	end
 	if opts.collisionGroup ~= nil then
 		params.CollisionGroup = opts.collisionGroup
 	end
@@ -209,6 +221,7 @@ function World.live(): World?
 				hipHeight = humanoid.HipHeight,
 				rootHalfHeight = root.Size.Y / 2,
 				state = state.Name,
+				collisionGroup = root.CollisionGroup,
 			}
 		end,
 		seatOf = function(player: Player): (any?, CF?)
@@ -364,6 +377,7 @@ function World.live(): World?
 		anchor = unused("anchor"),
 		unanchor = unused("unanchor"),
 		setCollide = unused("setCollide"),
+		setQuery = unused("setQuery"),
 		setCollisionGroup = unused("setCollisionGroup"),
 		velocityOf = unused("velocityOf"),
 		setVelocity = unused("setVelocity"),

@@ -156,17 +156,18 @@ end)
 
 describe("FakeWorld parts, casts, tags, physics", function()
 	it("casts hit the nearest collidable box, with normal and distance, and count calls", function()
+		local RC = { respectCanCollide = true }
 		local fw = FakeWorld.new({ ground = 0 })
 		local wall = fw:addPart({ name = "Wall", position = V(10, 5, 0), size = V(1, 10, 20) })
 		local ghost =
 			fw:addPart({ name = "Ghost", position = V(5, 5, 0), size = V(1, 10, 20), canCollide = false })
-		local hit = fw.world.cast(V(0, 5, 0), V(20, 0, 0), {})
+		local hit = fw.world.cast(V(0, 5, 0), V(20, 0, 0), RC)
 		expect(hit.instance).toBe(wall)
 		expect(hit.distance).toBe(9.5)
 		expect(hit.normal).toEqual(V(-1, 0, 0))
-		expect(fw.world.cast(V(0, 5, 0), V(5, 0, 0), {})).toBeNil() -- too short
-		expect(fw.world.cast(V(0, 5, 0), V(20, 0, 0), { exclude = { wall } })).toBeNil()
-		local down = fw.world.cast(V(3, 6, 3), V(0, -12, 0), {})
+		expect(fw.world.cast(V(0, 5, 0), V(5, 0, 0), RC)).toBeNil() -- too short
+		expect(fw.world.cast(V(0, 5, 0), V(20, 0, 0), { exclude = { wall }, respectCanCollide = true })).toBeNil()
+		local down = fw.world.cast(V(3, 6, 3), V(0, -12, 0), RC)
 		expect(down.position).toEqual(V(3, 0, 3))
 		expect(down.normal).toEqual(V(0, 1, 0))
 		expect(fw.casts).toBe(4)
@@ -175,7 +176,7 @@ describe("FakeWorld parts, casts, tags, physics", function()
 			require("packages/kits/carry/Carry/shared/CF.luau").new(V(0, 5, 0)),
 			V(2, 2, 2),
 			V(20, 0, 0),
-			{}
+			RC
 		)
 		expect(block.instance).toBe(wall)
 		expect(block.distance).toBe(8.5)
@@ -183,6 +184,14 @@ describe("FakeWorld parts, casts, tags, physics", function()
 		fw:resetCounters()
 		expect(fw.casts + fw.blockcasts + fw.cframeWrites).toBe(0)
 		expect(ghost.canCollide).toBe(false)
+		-- the engine's default (RespectCanCollide off): a non-colliding but queryable part IS hit; canQuery off never is
+		expect(fw.world.cast(V(0, 5, 0), V(20, 0, 0), {}).instance).toBe(ghost)
+		fw.world.setQuery(ghost, false)
+		expect(ghost.canQuery).toBe(false)
+		expect(fw.world.cast(V(0, 5, 0), V(20, 0, 0), {}).instance).toBe(wall)
+		fw.world.setQuery(wall, false)
+		expect(fw.world.cast(V(0, 5, 0), V(20, 0, 0), {})).toBeNil()
+		fw.world.setQuery(wall, true)
 		-- ignoredBy: a box that a collision group does not collide with
 		local door = fw:addPart({
 			name = "Door",
@@ -192,6 +201,18 @@ describe("FakeWorld parts, casts, tags, physics", function()
 		})
 		expect(fw.world.cast(V(0, 5, 0), V(20, 0, 0), { collisionGroup = "Characters" }).instance).toBe(wall)
 		expect(fw.world.cast(V(0, 5, 0), V(20, 0, 0), {}).instance).toBe(door)
+		-- collision-group pairs: a part in a group that doesn't collide with the cast's group is skipped
+		local gate = fw:addPart({
+			name = "Gate",
+			position = V(2, 5, 0),
+			size = V(1, 10, 20),
+			collisionGroup = "Doors",
+		})
+		expect(fw.world.cast(V(0, 5, 0), V(20, 0, 0), { collisionGroup = "Players" }).instance).toBe(gate)
+		fw:setCollidable("Doors", "Players", false)
+		expect(fw:collidable("Players", "Doors")).toBe(false)
+		expect(fw.world.cast(V(0, 5, 0), V(20, 0, 0), { collisionGroup = "Players" }).instance).toBe(door)
+		expect(fw.world.cast(V(0, 5, 0), V(20, 0, 0), {}).instance).toBe(gate) -- no group in the opts: not filtered
 	end)
 
 	it("tags fire added/removed, tagged lists, destroy untags, setCFrame counts", function()
