@@ -208,4 +208,58 @@ describe("Quests progress batching", function()
 		expect(v[1].periodId).toBe(19676)
 		expect(q.progress(p, "jump", 1) or q.progress(p, "coin", 1) or q.progress(p, "crate", 1)).toBe(true)
 	end)
+
+	it("replicateSeconds > 1: each player's sends sit on its own staggered grid, R apart", function()
+		local c = cfg({ replicateSeconds = 2 })
+		c.quests.far = F.quest("oneTime", { F.counter("far", 1000) })
+		local h, p1, q = K.boot({ quests = c })
+		local p2 = h:addPlayer({ userId = 2 })
+		local sent = { [p1] = {}, [p2] = {} }
+		local tick = 0
+		q.signals.Progressed:Connect(function(player, id)
+			if id == "far" then
+				table.insert(sent[player], tick)
+			end
+		end)
+		for i = 1, 12 do
+			tick = i
+			q.progress(p1, "far", 1)
+			q.progress(p2, "far", 1)
+			h:tick(1)
+		end
+		for _, ticks in sent do
+			expect(#ticks >= 5).toBe(true) -- about one send per 2 s while progressing
+			for i = 2, #ticks do
+				expect(ticks[i] - ticks[i - 1] >= 2).toBe(true) -- never closer than replicateSeconds
+			end
+		end
+		-- past the first send the two players are on different phases: never the same tick
+		for _, t1 in sent[p1] do
+			if t1 > sent[p1][1] then
+				expect(table.find(sent[p2], t1)).toBeNil()
+			end
+		end
+		-- the replicated values still include every increment
+		expect(h:state(p1).modules.Quests.extra.prog.far[1] >= 11).toBe(true)
+	end)
+
+	it(
+		"extra.prog: a quest that didn't move keeps its table on the wire (only changed arrays are new)",
+		function()
+			local c = cfg()
+			c.quests.far = F.quest("oneTime", { F.counter("far", 1000) })
+			c.quests.near = F.quest("oneTime", { F.counter("near", 1000) })
+			local h, p, q = K.boot({ quests = c })
+			q.progress(p, "far", 1)
+			q.progress(p, "near", 1)
+			h:tick(1)
+			local first = h:state(p).modules.Quests.extra.prog
+			q.progress(p, "far", 1)
+			h:tick(1)
+			local second = h:state(p).modules.Quests.extra.prog
+			expect(second.far).toEqual({ 2 })
+			expect(second.far).Not.toBe(first.far)
+			expect(second.near).toBe(first.near) -- the same copy: charm-sync's diff skips it
+		end
+	)
 end)
