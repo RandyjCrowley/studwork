@@ -542,9 +542,20 @@ the casts' collision filter). These Medium and Low findings stay open; paste as 
   Movement's `startRun`/`exempt`/`setSpeedCap` for a player who already left create a state that is
   never removed.
 - **Wobble** offsets Parts only; a Model gets `onWobble` events but no visual offset.
-- **Hard landing:** a hard landing needs a fall of at least `hardLandingSpeed² / (2 × gravity)`
-  (7.7 studs at the defaults), so a jump under jitter never drops the object; a network freeze in the
-  last 7.7 studs of a real cliff fall can hide a hard landing.
+- **Hard landing is unreliable on real falls.** The rule needs a tick faster than `hardLandingSpeed`
+  followed by a tick under 20% of it, judged on 0.1 s averages, so whether a fall fires depends on
+  where the landing falls inside the tick: with no lag, 15–40-stud falls drop the object only 3–8
+  times in 10 (a 30-stud fall keeps it 7 in 10). A fragile object's cliff shortcut usually works.
+  Suggested fix: decide on the height fallen once the descent has really stopped.
+- **Hard-landing floor vs the game's jump:** the minimum fall `hardLandingSpeed² / (2 × gravity)` is
+  7.7 studs at the defaults, only 0.5 above the default `JumpHeight` of 7.2. On a 300 ms connection
+  jumping down a 1-stud step drops the object about 2 seeds in 10; a game with `JumpPower` 60 drops it
+  on flat-ground jumps even with no lag. Raise `hardLandingSpeed` above the carriers' jump velocity
+  (plus margin) in games with higher jumps. A freeze or stall in the last 7.7 studs of a fall also
+  hides the landing.
+- **Held-still objects are written only on change:** while the clamped pose moves less than 0.002 studs
+  (and 1e-4 per rotation element), Carry doesn't write the object, so game code that moves a held
+  object while its carriers stand still isn't overwritten until they move.
 
 ### Movement: ping under Studio's network simulator (v1.8.0)
 
@@ -606,6 +617,12 @@ test-world limitation, not a Movement bug.
       and a normal run at about 300 ms draws no strike.
 - [ ] After a cold server start, a dropped object doesn't collide with players
       (`CarryDropped` × `CarryCharacters`) but does collide with the floor.
+- [ ] A crate held still for 10 s: its server CFrame changes 0 times (the idle-write skip holds against
+      a live character's replicated wobble).
+- [ ] Changing a character root's `CollisionGroup` in the client's command bar doesn't change what
+      the server reads.
+- [ ] A respawned player's new body is never hit by another player's wall sweep (no `wallSweep`
+      strikes when walking through a just-respawned player).
 ```
 
 ---

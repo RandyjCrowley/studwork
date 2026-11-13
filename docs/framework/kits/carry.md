@@ -480,8 +480,10 @@ Rules per action:
 - **`hardLandingSpeed`:** for a `carried` object, Carry tracks the clamped pivot's vertical speed per
   tick and the highest point since it last stopped descending. If the downward speed on the previous
   tick was above `hardLandingSpeed`, this tick's is under 20% of it (landed), **and** the object fell at
-  least `hardLandingSpeed² / (2 × Gravity)` (7.7 studs at the defaults, more than a JumpPower-50 jump's
-  6.4), the object drops. The height test makes it jitter-proof: a freeze then a catch-up squeezes a
+  least `hardLandingSpeed² / (2 × Gravity)` (7.7 studs at the defaults: above a JumpPower-50 jump's
+  6.4 but only 0.5 above the default `JumpHeight` of 7.2, so raise `hardLandingSpeed` in a game with
+  higher jumps), the object drops. Known issue: the landing test runs on 0.1 s averages, so a real
+  15–40-stud fall fires only some of the time, depending on where the landing falls inside the tick. The height test makes it jitter-proof: a freeze then a catch-up squeezes a
   normal jump's descent into one tick, which reads as a huge speed, but the height fallen is still only
   the jump's. A tick with no vertical motion (a freeze) restarts the fall from there. Thrown objects can't hard-land: they either get caught or
   drop as `missedThrow`.
