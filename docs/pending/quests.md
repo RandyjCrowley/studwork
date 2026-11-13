@@ -184,9 +184,10 @@ the window at some tick cost.
 
 ### O15. Goals can't check that funnel steps are listed
 
-`ctx.analytics.funnel` drops a step that isn't in `GameConfig.analytics.funnel`, and modules can't
-read that list (`ctx.gameConfig` has no `analytics`), so a goal's `funnel` step that the game forgot
-to list is silently not logged. The kit page says to list every step.
+`ctx.analytics.funnel` drops a step that isn't in `GameConfig.analytics.funnel`. Goals logs a boot
+**warning** per goal whose `funnel` step isn't listed (needs the framework change in "### docs2";
+until that lands the page's claim of a warning is not yet true). Quests' per-quest `funnel` is not
+checked. The kit page says to list every step.
 
 ### O16. One reset time for every player
 
@@ -678,3 +679,39 @@ and `tests/QuestsSources.spec.luau`, plus the framework and Leaderboards files l
   once, nothing for the first state or for a reset moving a quest to waiting.
 - **`tests/FakeState.luau` removed:** nothing used it (Quests specs use `QuestsClientKit`, Goals `GoalsClientEnv`);
   it could not load under Lune (Charm). Stale mentions of it in earlier notes above are history.
+
+### docs2
+
+Dogfood fixes (docs and shared Goals files). Page: `docs/framework/kits/quests.md`.
+
+- **`--modules` lines (manual step until applied).** Section 7's `KitModules.luau` `ORDER` change is what
+  makes `tools/new-game --modules` and `tools/new-project --modules` accept `Quests`/`Goals`; until then a
+  game adds the kit by hand, and the kit page's "Add Quests and Goals to an existing game" says so. Once
+  applied, change that section's lead sentence to "`--modules` includes the kit" and keep steps 2-3
+  (game module `dependsOn`, `Boot.spec` `EXPECTED`) only for games made earlier.
+- **getting-started:** the `make-module` example is now `Trophies` (a game module named `Quests`
+  collides with the kit).
+- **Template change (`Game.nextGoal` vs the Goals pill).** `templates/new-game/src/client/Main.client.luau`
+  passes `nextGoal` to `Client.Hud.mount` inside `-- @if Economy,Rebirth`. With Goals chosen in
+  `--modules`, the generator should drop that `nextGoal = function(): string? ... end,` entry and the
+  locals only it uses (`rebirthCost`, `economy`/`EconomyDef`, `PRIMARY`), which would otherwise fail
+  selene's unused-variable lint; without Goals nothing changes. Cheaper alternative: with Goals chosen,
+  write `["Game.nextGoal"] = false` (a commented example already sits in `Config/init.luau`) uncommented.
+- **Framework change needed for the funnel warning (not made here):** `packages/framework/server/init.luau`
+  `rt.gameConfigPublic` (~line 708) gains `analytics = Freeze.freezeCopy(gameConfig.analytics or {})`
+  (additive; or only `funnel`). Then Goals' server part, after `validate` succeeds in `start` (and in
+  `setChain`), does: `for _, w in Validate.warnings(chain, ctx.gameConfig.analytics and
+  ctx.gameConfig.analytics.funnel) do ctx.log.warn(w) end`. `Validate.warnings` is done and specced
+  (`GoalsValidate.spec.luau`); with `funnel == nil` (older framework) it returns `{}`.
+- **Goals client/server change needed for named positions (not made here; `Validate` already accepts both):**
+  `Goals/server/init.luau` `wireTarget` (line ~96) must send `Validate.toArray(t.position)`, not
+  `{ t.position[1], t.position[2], t.position[3] }` (a named position would send three nils);
+  `Goals/client/Resolve.luau` `vec` (line ~64) must read `t[1]/t[2]/t[3]` or `t.x/t.y/t.z`
+  (it's also used on `def.fallback`, which the client reads raw from config). Needs a spec in each
+  (a named `target.position` and `fallback` resolve to the same Vector3 as the array form).
+- **Types:** `Goals/shared/Types.luau` exports `ArrayPosition`, `NamedPosition`, `Position` (union)
+  and `Chain = { Goal }`. A mixed chain annotated `GoalTypes.Chain` typechecked in a scratch copy of
+  the demo's `Balance.luau` (position target named, fallback array); not committed.
+- **Strings:** the page's "String keys and namespaces" section: own text is `game.*`; keys in a kit's
+  namespace that nobody defines are an unknown-key warning.
+- **Known-issues:** O15 above is reworded for the warning.
