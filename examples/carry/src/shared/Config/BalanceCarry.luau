@@ -23,4 +23,6 @@ return {
 			gripPoints = { { 0, 0, 0 } },
 		},
 	},
+	-- the demo opts in to hard-landing drops (off by default; carry.md "dropRules" lists its limits)
+	dropRules = { hardLandingSpeed = 55 },
 }

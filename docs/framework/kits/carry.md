@@ -268,7 +268,7 @@ renders cosmetic wobble that never replicates.
 | `killY` | derived | an absolute kill-plane height for this carriable |
 | `dropRules` | none | per-field override of `config.dropRules` |
 
-**`dropRules`** defaults are `{ belowMin = true, tiltDegrees = 50, stretchStuds = 8, hardLandingSpeed = 55,
+**`dropRules`** defaults are `{ belowMin = true, tiltDegrees = 50, stretchStuds = 8, hardLandingSpeed = nil (off),
 hardLandingMarginStuds = 4, carrierDied = true, carrierLeft = "drop", carrierDisqualified = "runDisqualified",
 untrustedCarrier = true, hazard = false }`.
 Every rule is optional, and `nil`/`false` means that rule never drops the object. `stretchStuds` is 8 (it
@@ -478,13 +478,25 @@ Rules per action:
   the same call or event, without waiting for a tick.
 - **`tiltDegrees` / `stretchStuds`:** compared against step 3's `tilt`/`stretch`, after scaling by
   `fragility` (a threshold of `rule / fragility`; fragility 0 means never).
-- **`hardLandingSpeed`** (and **`hardLandingMarginStuds`**): for a `carried` object, Carry decides each fall
-  at its touchdown (`Carry/server/Landing.luau`, all on the server-observed pivot and accepted carrier
+- **`hardLandingSpeed`** (and **`hardLandingMarginStuds`**): **off by default; opt in** with a number (e.g.
+  `dropRules = { hardLandingSpeed = 55 }`, the value the numbers below use). The rule is a heuristic over
+  server-observed positions, and it has known limits that a game turning it on accepts:
+  - **a false drop:** a jump across a ditch that lands at (or just before) a delivery zone, or just before a
+    hand-off, can count as a hard landing (1–3 in 10 in the kit's sims), because a fall still in the air is
+    projected straight down;
+  - **missed falls:** stepped cliffs (risers under the minimum fall with narrow treads: 24–40-stud falls drop
+    0–1 in 10) and a jump off the crest of a 55–62° hillside (0–6 in 10) can go uncounted, since a fall counts
+    at most the carriers' own rise plus the highest single ledge under their path;
+  - everything listed under "what it can't see" in the known issues.
+
+  With it on, Carry decides each fall at its touchdown (`Carry/server/Landing.luau`, all on the server-observed pivot and accepted carrier
   positions, never on client-reported state):
   - **Top:** the last height the carriers stood at, or the apex after a rise (a jump). A lower tick with every
     carrier on the ground and none in the air (walking down stairs or a ramp) moves it down there, and so do
-    two level moves in a row (walking on the flat), so a walk down followed by a ledge or a jump is measured
-    from the last height the carriers stood at.
+    two level moves in a row (walking on the flat), and so does a rise with every carrier on the ground
+    (walking up: one short ray per carrier on a rising tick), so a walk down followed by a ledge or a jump,
+    or a jump at the crest of a climb, is measured from the last height the carriers stood at. The pick-up
+    itself is such a standing point.
   - **A fall** opens on the first logic tick lower than the top. Its **touchdown** is the first lower tick on
     which every carrier is on the ground (a ray down from its accepted root, colliding parts in its collision
     group only, finds ground within its HipHeight + half its root + 1.5 studs), once the fall has seen a

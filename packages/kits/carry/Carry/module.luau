@@ -100,7 +100,8 @@ return StudWork.defineModule({
 				belowMin = true,
 				tiltDegrees = 50,
 				stretchStuds = 8,
-				hardLandingSpeed = 55,
+				-- hardLandingSpeed: off by default (opt-in, e.g. 55). The rule is a heuristic with known limits
+				-- (carry.md "dropRules"); a game that turns it on accepts them.
 				hardLandingMarginStuds = 4,
 				carrierDied = true,
 				carrierLeft = "drop",

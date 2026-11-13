@@ -110,10 +110,9 @@ lists them as such.
 - `carry` kit (`packages/kits/carry/`, see [carry.md](docs/framework/kits/carry.md)):
   - **Carry:** objects carried by one or more players. The server drives them (anchored, CFrame
     interpolated on Heartbeat, rate-clamped, `CanQuery` off while carried). Includes hand-off,
-    throw-and-catch, join/leave, drop rules (a hard landing is decided at each fall's touchdown: a fall
-    at least the carriers' jump apex plus `hardLandingMarginStuds` high, counting at most their own rise
-    plus the highest single ledge under their path, with a carrier seen in the air, so jumps, jumps on
-    stairs, stairs, terraces of short ledges and lifts never count), delivery zones (`Delivered` fires
+    throw-and-catch, join/leave, drop rules (hard-landing drops are **opt-in**, off by default: when a
+    game sets `hardLandingSpeed`, each fall is decided at its touchdown, at least the carriers' jump apex
+    plus `hardLandingMarginStuds` high, with known limits listed in known-issues), delivery zones (`Delivered` fires
     once per arming, with the carrier list and timings), a kill plane, the `carryPickUp` / `carryDrop` /
     `carryHandOff` actions, and touch, keyboard and gamepad bindings. Dropped objects go to a `CarryDropped`
     collision group that excludes characters; `CanCollide` is never turned off by default.
@@ -544,7 +543,15 @@ the casts' collision filter). These Medium and Low findings stay open; paste as 
   Movement's `startRun`/`exempt`/`setSpeedCap` for a player who already left create a state that is
   never removed.
 - **Wobble** offsets Parts only; a Model gets `onWobble` events but no visual offset.
-- **Hard landing: what it can't see.** Each fall is decided at its touchdown on its height, so the landing's
+- **Hard landing is opt-in (off by default), and a game that turns it on accepts these limits.**
+  - **False drop:** a jump across a ditch that lands at, or just before, a delivery zone or a hand-off can
+    count as a hard landing (1–3 in 10 in the kit's sims): a fall still in the air when the delivery or
+    hand-off resolves is projected straight down.
+  - **Missed falls:** stepped cliffs (risers under the minimum fall, 1–2-stud treads: 24–40-stud falls drop
+    0–1 in 10) and a jump off the crest of a 55–60° hillside (0 in 10; 62°: 0–6 in 10) can go uncounted.
+  - A walk up a ramp or stairs, and the pick-up itself, reset where a fall is measured from, so a jump at a
+    hill's crest, at the far edge of a footbridge, or as the first move after a pick-up doesn't drop (0 in 10).
+- **Hard landing (when on): what it can't see.** Each fall is decided at its touchdown on its height, so the landing's
   phase inside the tick and lag don't change it (15–40-stud falls drop 10 in 10 at every phase, under 300 ms
   jitter with a server hitch at the landing, and with a 1.3–2.9 s connection freeze at mid-height; a fall next
   to or into a delivery zone, or a manual drop up to 0.4 s after the landing, is a hard landing 10 in 10).

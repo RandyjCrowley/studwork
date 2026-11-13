@@ -220,7 +220,12 @@ describe("a jumping carrier on a jittery 300 ms connection is never dropped for 
 	for _, mode in { { "Movement on", {} }, { "Movement off", false } } do
 		it(`{mode[1]}: 10 seeds x 30 s of jumping with hitches, no drop at all`, function()
 			for seed = 1, 10 do
-				local rig = S.rig({ seed = seed, movement = mode[2] })
+				-- hard landing is opt-in: these run with it on, so "no drop" means the rule held
+				local rig = S.rig({
+					seed = seed,
+					movement = mode[2],
+					carry = { dropRules = { hardLandingSpeed = 55 } },
+				})
 				local p =
 					rig:player(1, { path = S.jumper(seed, V(0, 3, 0), 12), jitter = rtt300, ping = 0.3 })
 				local crate = rig:crate()
@@ -233,7 +238,12 @@ describe("a jumping carrier on a jittery 300 ms connection is never dropped for 
 	end
 
 	it("control: a carrier who walks off a 20-stud ledge still drops it as hardLanding", function()
-		local rig = S.rig({ seed = 1, movement = false, ground = false })
+		local rig = S.rig({
+			seed = 1,
+			movement = false,
+			ground = false,
+			carry = { dropRules = { hardLandingSpeed = 55 } }, -- opt-in
+		})
 		rig:box(V(0, -0.5, 0), V(20, 1, 20)) -- the upper floor (top at y = 0), its edge at x = 10
 		rig:box(V(40, -20.5, 0), V(60, 1, 40)) -- the lower floor, 20 studs down
 		local p = rig:player(1, { path = S.ledge(V(0, 3, 0), 10, 10, 20) })

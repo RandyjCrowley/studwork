@@ -890,8 +890,10 @@ function Server.new(): any
 			local fall = obj.fall
 			if fall == nil then
 				fall = Landing.new(obj.target.p.y, obj.lastAt)
+				fall.anchor = occupied[1].pos -- the pick-up is a standing point: a jump straight after it is measured from here
 				obj.fall = fall
 			end
+			local lastY = fall.lastY
 			if
 				Landing.step(
 						fall,
@@ -910,6 +912,24 @@ function Server.new(): any
 			then
 				dropObject(obj, "hardLanding", nil)
 				return
+			end
+			-- A supported rise (walking up a ramp or stairs) is a standing point too: with every carrier on the
+			-- ground, the next fall is measured from here, so a jump at a crest isn't counted from the foot of the
+			-- climb. One short ray per carrier, only on rising ticks with no fall open.
+			if moved and not fall.open and newPos.y > lastY + Landing.DESCEND_EPS then
+				local supported = true
+				for _, entry in occupied do
+					local facts = world.humanoidFacts(entry.player)
+					local stand = if facts ~= nil then facts.hipHeight + facts.rootHalfHeight else 3
+					landingCast.collisionGroup = if facts ~= nil then facts.collisionGroup else nil
+					if world.cast(entry.pos, DOWN * (stand + Landing.GROUND_SLACK), landingCast) == nil then
+						supported = false
+						break
+					end
+				end
+				if supported then
+					fall.top, fall.base, fall.anchor = newPos.y, newPos.y, occupied[1].pos
+				end
 			end
 		else
 			obj.fall = nil

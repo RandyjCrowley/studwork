@@ -103,8 +103,20 @@ local function player(rig, path, o)
 	return rig:player(1, po)
 end
 
+-- hard landing is opt-in (off in the module defaults): every landing scenario runs with it on at 55 unless the
+-- scenario sets dropRules.hardLandingSpeed itself
+local function withHardLanding(carry: any?): any
+	local c = table.clone(carry or {})
+	local rules = table.clone(c.dropRules or {})
+	if rules.hardLandingSpeed == nil then
+		rules.hardLandingSpeed = 55
+	end
+	c.dropRules = rules
+	return c
+end
+
 local function rigOf(o, extra)
-	local ro = { seed = o.seed or 1, movement = o.movement, ground = false, carry = o.carry }
+	local ro = { seed = o.seed or 1, movement = o.movement, ground = false, carry = withHardLanding(o.carry) }
 	for k, v in extra or {} do
 		ro[k] = v
 	end

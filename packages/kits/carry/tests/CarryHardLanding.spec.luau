@@ -108,11 +108,14 @@ describe("the minimum fall comes from the carriers' jump", function()
 		end
 	)
 
-	it("the shipped defaults are hardLandingSpeed 55 and hardLandingMarginStuds 4", function()
-		local rules = S.Carry.config.defaults.dropRules
-		expect(rules.hardLandingSpeed).toBe(55)
-		expect(rules.hardLandingMarginStuds).toBe(4)
-	end)
+	it(
+		"the shipped defaults: hard landing off (opt-in, these specs run it at 55), hardLandingMarginStuds 4",
+		function()
+			local rules = S.Carry.config.defaults.dropRules
+			expect(rules.hardLandingSpeed).toBe(nil) -- was 55; off by default since the rule is a heuristic with known limits
+			expect(rules.hardLandingMarginStuds).toBe(4)
+		end
+	)
 end)
 
 describe("Landing.step (pure): when a descent ends", function()
