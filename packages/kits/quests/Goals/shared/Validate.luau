@@ -8,7 +8,13 @@
 	        enabled: { [moduleName]: boolean }  modules enabled in this game
 	        sources: { [name]: any }            registered value sources (registerSource)
 	        questDef: (questId) -> Quest?       Quests.def (only called while Quests is enabled)
-	  Validate.position(v) -> boolean           { x, y, z } with three finite numbers
+	  Validate.position(v) -> boolean           a position: { x, y, z } (array) or { x = , y = , z = } (named),
+	                                            three finite numbers either way
+	  Validate.toArray(v) -> { number }?        the array form of a valid position (nil when invalid); the
+	                                            server puts this on the wire and the client's resolver reads it
+	  Validate.warnings(chain, funnel) -> { string }
+	                                            non-fatal problems: a goal whose `funnel` step is not in the
+	                                            game's analytics funnel list (nil list = unknown: no warnings)
 
 	The server part runs `check` in `start` (and in `setChain`) and throws the problems together.
 	An empty chain is valid (Goals is idle).
@@ -43,8 +49,25 @@ local function finite(v: any): boolean
 	return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 end
 
-function Validate.position(v: any): boolean
+local function isArrayPosition(v: any): boolean
 	return type(v) == "table" and finite(v[1]) and finite(v[2]) and finite(v[3])
+end
+
+local function isNamedPosition(v: any): boolean
+	return type(v) == "table" and finite(v.x) and finite(v.y) and finite(v.z)
+end
+
+function Validate.position(v: any): boolean
+	return isArrayPosition(v) or isNamedPosition(v)
+end
+
+function Validate.toArray(v: any): { number }?
+	if isArrayPosition(v) then
+		return { v[1], v[2], v[3] }
+	elseif isNamedPosition(v) then
+		return { v.x, v.y, v.z }
+	end
+	return nil
 end
 
 local function isList(t: any): boolean
@@ -80,7 +103,7 @@ local function checkTarget(where: string, t: any, add: (string) -> ())
 	elseif t.picker ~= nil and (type(t.picker) ~= "string" or t.picker == "") then
 		add(`{where}: target.picker must be a picker name`)
 	elseif t.position ~= nil and not Validate.position(t.position) then
-		add(`{where}: target.position must be three numbers (x, y, z)`)
+		add(`{where}: target.position must be three numbers (x, y, z as an array or as named x, y, z)`)
 	end
 end
 
@@ -206,7 +229,7 @@ function Validate.check(chain: any, env: Env?): { string }
 			checkTarget(where, g.target, add)
 		end
 		if g.fallback ~= nil and not Validate.position(g.fallback) then
-			add(`{where}: fallback must be three numbers (x, y, z)`)
+			add(`{where}: fallback must be three numbers (x, y, z as an array or as named x, y, z)`)
 		end
 		if g.text ~= nil and type(g.text) ~= "string" then
 			add(`{where}: text must be a string key`)
@@ -219,6 +242,32 @@ function Validate.check(chain: any, env: Env?): { string }
 		end
 	end
 	return errors
+end
+
+-- Non-fatal findings for a valid chain. `funnel` is GameConfig.analytics.funnel (nil when the caller
+-- can't read it). The framework logs a funnel step only when it is in that list, so a goal naming
+-- a step that isn't there would silently never log it.
+function Validate.warnings(chain: any, funnel: { string }?): { string }
+	local out: { string } = {}
+	if funnel == nil or type(chain) ~= "table" then
+		return out
+	end
+	local listed: { [string]: boolean } = {}
+	for _, step in funnel do
+		if type(step) == "string" then
+			listed[step] = true
+		end
+	end
+	for i, g in chain do
+		if type(g) == "table" and type(g.funnel) == "string" and not listed[g.funnel] then
+			local where = if type(g.id) == "string" then `goal '{g.id}'` else `goal {i}`
+			table.insert(
+				out,
+				`{where}: funnel step '{g.funnel}' is not in GameConfig.analytics.funnel (it will never be logged)`
+			)
+		end
+	end
+	return out
 end
 
 return Validate

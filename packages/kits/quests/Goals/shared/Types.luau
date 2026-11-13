@@ -6,8 +6,11 @@
 
 local Types = {}
 
--- { x, y, z } (wire-safe position)
-export type Position = { number }
+-- A world position in a goal's config: { x, y, z } (array) or { x = , y = , z = } (named). On the
+-- wire (extra.goal) it is always the array form (Validate.toArray).
+export type ArrayPosition = { number }
+export type NamedPosition = { x: number, y: number, z: number }
+export type Position = ArrayPosition | NamedPosition
 
 export type Target = {
 	tag: string?, -- the nearest instance with this CollectionService tag
@@ -36,6 +39,9 @@ export type Goal = {
 	widget: string?,
 	funnel: string?,
 }
+
+-- A chain written in code (Balance.luau): `local CHAIN: Types.Chain = { { id = ..., check = ... }, ... }`
+export type Chain = { Goal }
 
 export type Pointer = {
 	beam: boolean,
