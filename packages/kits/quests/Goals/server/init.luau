@@ -156,6 +156,7 @@ function Server.new(): any
 	local sentWire: { [any]: any } = {} -- what extra.goal holds (false = nothing sent yet)
 	local nextLast: { [any]: number } = {} -- tick the provider last ran for the player
 	local nextAt: { [any]: number } = {} -- the wheel slot the player waits in
+	local want: { [any]: any } = {} -- what can change the player's not-done goals (wantOf)
 	local wheel: { [number]: { [any]: boolean } } = {}
 	local tickN = 0
 	local pollAcc = 0
@@ -501,6 +502,9 @@ function Server.new(): any
 			for id in fresh do
 				w.done[id] = true
 			end
+			tx.after(function()
+				want[player] = nil
+			end)
 			local nowGoal = firstOpen(w.done)
 			local nowId = if nowGoal then nowGoal.id else nil
 			local finished = nowGoal == nil
@@ -580,6 +584,7 @@ function Server.new(): any
 			end
 			w.v = chainVersion
 			tx.after(function()
+				want[player] = nil
 				prepared[player] = true
 				if newlyFinished then
 					signals.ChainDone:Fire(player)
@@ -605,6 +610,7 @@ function Server.new(): any
 		end
 		prepared[player] = nil
 		dirty[player] = nil
+		want[player] = nil
 		queued[player] = nil
 		answers[player] = nil
 		sentWire[player] = nil
@@ -671,6 +677,7 @@ function Server.new(): any
 	end
 
 	local function onFlagChanged(on: boolean)
+		table.clear(want)
 		for p in players do
 			if on then
 				if prepared[p] then
@@ -685,12 +692,105 @@ function Server.new(): any
 		end
 	end
 
-	-- a signal that can change a check fired for this player
-	local function markDirty(player: any)
+	--[[
+		What can change one of the player's not-done goals, from the committed section; forgotten
+		after every Goals write (want[player] = nil). Past the chain (`fin`) every signal counts:
+		the setNext provider may read anything.
+	]]
+	local function wantOf(player: any): any
+		local w = want[player]
+		if w ~= nil then
+			return w
+		end
+		local s = section(player)
+		w = { fin = s == nil or s.fin == true, quest = {}, objective = {}, source = {}, currency = {} }
+		if not w.fin then
+			for _, goal in chain do
+				if not s.done[goal.id] then
+					local c = goal.check
+					if c.quest ~= nil then
+						w.quest[c.quest] = true
+						if c.objective ~= nil then
+							w.objective[c.quest] = true
+						end
+					elseif c.source == "currency" then
+						table.insert(w.currency, c)
+					elseif c.source ~= nil then
+						w.source[c.source] = true
+					end
+				end
+			end
+		end
+		want[player] = w
+		return w
+	end
+
+	-- the dirty mark of each signal: only when it can change a not-done goal of the player
+	local function onQuestSignal(player: any, questId: any)
 		if players[player] and prepared[player] then
-			dirty[player] = true
+			local w = wantOf(player)
+			if w.fin or w.quest[questId] then
+				dirty[player] = true
+			end
 		end
 	end
+
+	local function onProgressed(player: any, questIds: any)
+		if players[player] and prepared[player] then
+			local w = wantOf(player)
+			if w.fin then
+				dirty[player] = true
+			elseif next(w.objective) ~= nil and type(questIds) == "table" then
+				for _, id in questIds do
+					if w.objective[id] then
+						dirty[player] = true
+						return
+					end
+				end
+			end
+		end
+	end
+
+	-- CurrencyChanged(player, currency, newBalance): a currency goal can only be met by the
+	-- currency it reads (no `params.currency` = the default one, so any) reaching `atLeast`
+	local function onCurrency(player: any, currency: any, newBalance: any)
+		if players[player] and prepared[player] then
+			local w = wantOf(player)
+			if w.fin then
+				dirty[player] = true
+				return
+			end
+			for _, c in w.currency do
+				local named = if type(c.params) == "table" then c.params.currency else nil
+				if
+					(named == nil or named == currency)
+					and (type(newBalance) ~= "number" or newBalance >= (c.atLeast :: number))
+				then
+					dirty[player] = true
+					return
+				end
+			end
+		end
+	end
+
+	local function onSource(name: string): (any) -> ()
+		return function(player: any)
+			if players[player] and prepared[player] then
+				local w = wantOf(player)
+				if w.fin or w.source[name] then
+					dirty[player] = true
+				end
+			end
+		end
+	end
+
+	-- the built-in source each module signal can change
+	local SIGNAL_SOURCE: { [string]: string } = {
+		ItemAdded = "itemOwned",
+		ItemRemoved = "itemOwned",
+		Rebirthed = "rebirths",
+		StreakAdvanced = "streakDay",
+	}
 
 	-- ackGoal for the current goal (already looked up in the chain)
 	local function onAck(player: any, goalId: string): boolean
@@ -722,6 +822,7 @@ function Server.new(): any
 		if not ok then
 			return false
 		end
+		want[player] = nil
 		answers[player] = nil
 		queued[player] = nil
 		if #chain > 0 then
@@ -963,17 +1064,23 @@ function Server.new(): any
 			if enabled[moduleName] then
 				local depApi = ctx.deps[OPTIONAL[moduleName]]
 				for _, signalName in names do
-					depApi.signals[signalName]:Connect(function(player: any)
-						markDirty(player)
-					end)
+					local handler: any
+					if signalName == "Progressed" then
+						handler = onProgressed
+					elseif moduleName == "Quests" then
+						handler = onQuestSignal -- Completed, Claimed (player, questId)
+					elseif signalName == "CurrencyChanged" then
+						handler = onCurrency
+					else
+						handler = onSource(SIGNAL_SOURCE[signalName])
+					end
+					depApi.signals[signalName]:Connect(handler)
 				end
 			end
 		end
 		for name, spec in sources do
 			if spec.changed ~= nil then
-				(spec.changed :: any):Connect(function(player: any)
-					markDirty(player)
-				end)
+				(spec.changed :: any):Connect(onSource(name))
 			else
 				polled[name] = true
 			end
