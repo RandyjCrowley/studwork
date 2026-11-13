@@ -597,3 +597,32 @@ for it, or call `Goals.setNext` again to refresh everyone.
 
 Not covered offline: the pill's React render (known issue U5), the beam and edge arrow on a device,
 `topCenter` at 667x375 next to the currency counter (Studio block).
+### D Quests client UI
+
+No shared file changed. Edits outside my files: none. Notes for the orchestrator and the merge:
+
+- **`tests/FakeState.luau` can't load under Lune.** It requires `ReplicatedStorage.Packages.Charm`,
+  and the Lune harness refuses the package (`charm/` has no `init.luau`: `src/init.luau` is Rojo-mapped).
+  The client specs use their own `tests/QuestsClientKit.luau` (a plain state table, same `fired`
+  recording, the part loaded directly because the generated `client/Net.luau` can't load under Lune
+  either). Goals' client specs that use `FakeState` will hit the same wall; the fix is a tiny
+  atom stand-in in `FakeState.new` (a function returning the current state) like `Runtime.spec` does.
+- **Charm is optional in the part.** `Quests.start` subscribes to the state with Charm when it loads;
+  `Quests.check` is the same watcher, called by hand by specs. It is a part field, not part of `api`.
+- **Wire assumptions to confirm with the Quests server builder** (the page doesn't pin them):
+  `board.list[i].s` and `slots[i].s` read as 0 active / 1 complete / 2 claimed, any other number as
+  `"locked"`; `list` entries of kind `event` carry no `endsAt` (no "Resets in" on the Event tab);
+  `rerollsLeft = rerollsPerSlot - slots[i].r`, from the client's config (a game that sets `daily.rerollsPerSlot`
+  through an override reads the same value the server does because the client part gets the validated config).
+- **Views add one objective field to `QuestView`: `label`** (the objective's string key), copied from
+  config, so `active()` on the client can render the same lines the board does.
+- **`onClaimed`** fires when a quest's status turns claimed, when a repeatable's `claims` goes up, or
+  when a `waiting` entry leaves the list. A waiting entry dropped by `waitingMax` also looks like a claim.
+- **Toasts** use `UI.ToastHost` in its own ScreenGui (`QuestsToasts`, DisplayOrder 50), created on the
+  first toast. The kit toast animates on its own: reduced motion applies to the quest views (the
+  progress bars jump instead of tweening), not to `UI.Toast`.
+- **Reduced motion** follows the framework's convention (`CoreReducedMotion` player attribute or
+  `GuiService.ReducedMotionEnabled`).
+- **Checks left for Studio (667x375):** the board modal fit with 3 rows and a roll chip, the tracker
+  and button stacking in the `right` slot with other widgets, gamepad selection on open, B closing,
+  the Odds screen drawing over the board.
