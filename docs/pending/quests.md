@@ -479,3 +479,67 @@ Notes for the builders (shapes in place; replace the hook bodies, keep the wirin
   (Studio, live); in Lune specs and the sim the game module logs one info line instead, so the sim
   boot has no warning. Its client sends `ackGoal("openBoard")` when the `Quests` screen opens while
   that is the current goal (`UI.screens:subscribe`).
+
+### B Quests server
+
+Built on `feature/v1.8-quests-quests`: `Quests/server/init.luau` (real), `Quests/server/Model.luau`
+(the section rules: deal, pruning, claim lookup, states), `Quests/shared/Deal.luau` (the pinned
+deal), the B specs (`tests/Quests{QuickStart,Deal,Progress,Claims,Rotation,Rerolls,Sources,Rewards,
+Events,Skew,Save,Console}.spec.luau`, helper `tests/QuestsKit.luau`) and the two gate sims
+(`tests/QuestsClaimSim.spec.luau`, `tests/QuestsResetSim.spec.luau`). No shared file, framework file
+or other kit was edited.
+
+**Bench (design-plan Q10, budget KITS-QUESTS <= 1.2 x KITS-ALL): not met.**
+`tools/bench 5 KITS-ALL KITS-QUESTS`, three runs while the other round ran:
+
+| run | KITS-ALL | KITS-QUESTS | ratio |
+|---|---:|---:|---:|
+| first working build | 0.906 | 2.378 | 2.62 |
+| after the hot-path work | 0.821 | 2.024 | 2.47 |
+| rerun | 0.834 | 2.123 | 2.55 |
+| ablation: `extra.prog` not replicated (not committed) | 0.877 | 1.419 | 1.62 |
+
+About half the extra cost is the framework replicating `extra.prog` (50 players x 10 changed arrays
+per tick): `ctx.replicate.set` deep-copies every table value (`Snapshot.copy`), so the kit's
+identity reuse of unchanged arrays never reaches charm-sync, and the copy plus the diff cost
+~0.6 ms/tick. The rest is the kit's own per-call work (progress ~0.15 ms, the live-value send
+~0.2 ms incl. the coalesced `Progressed` signal, folds ~0.08 ms per tick in a harness profile).
+Options for the orchestrator: accept a higher KITS-QUESTS budget for this worst case (every player
+progressing 10 quests every tick); or a small additive framework change, `ctx.replicate.set`
+reusing the last copy of frozen subtrees (`Snapshot.copyShared`, already used for `data`), which
+makes the page's "only quests that changed get a new table" true on the wire.
+
+**Known issue for `docs/known-issues.md` (found here, in another kit):**
+
+```markdown
+### O20. Leaderboards' `BoardRefreshed` is not reachable through its api
+
+`Leaderboards`' server part publishes `api.signals` as a plain table that is filled in `init`; the
+framework copies plain api tables before `init`, so `StudWork.use(Leaderboards).signals.BoardRefreshed`
+is nil. Quests' `leaderboardRank` source falls back to re-reading the rank every
+`sourcePollSeconds` for players with an active objective on it. Fix: the SignalTable proxy the other
+kits use.
+```
+
+(The fix belongs to the Leaderboards kit, outside this round's rows.)
+
+Behaviour the page leaves open, decided in the code (for the decisions entry):
+
+- `state(player, id)` is nil for an unknown id and also for an unloaded player or while the flag is
+  off; `active()` is empty then.
+- `requires.quests` is met by a claim recorded in `done` (oneTime and chain steps).
+- A retired chain step is skipped; a retired oneTime/repeatable/event quest is never active
+  (`grant` refuses it with `"locked"`); retired daily/weekly quests already dealt stay until their
+  period ends.
+- `Rotated` fires when a set with at least one slot is dealt; a player with no pool for that kind
+  gets no write and no signal.
+- The deal pool snapshot (`seen`) is also the refill pool for a removed quest's unclaimed slot.
+- An event that is active but whose `EventStarted` this server didn't see uses the UTC-day key (what a
+  hand-triggered window uses); scheduled windows are started by the framework after every module's
+  `start`, so this only matters for a module restarted mid-event.
+- When an event window ends with its quest complete and unclaimed, the entry moves to `waiting` and
+  the window stays consumed (`prog.s = 2`), so a server still inside the same window can't reopen it.
+- `pin(player, id, false)` for a quest that isn't pinned succeeds (nothing to do).
+- A built-in source whose module signal is unreachable (O20) is polled like a registered source
+  without `changed`.
+

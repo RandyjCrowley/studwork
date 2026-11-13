@@ -1,14 +1,8 @@
 --!strict
 --[[
-	Quests: the server part (docs/framework/kits/quests.md).
-
-	FOUNDATION STUB (v1.8.0): the final exported shape with the documented refusals. Every api
-	function exists and refuses ("disabled" while the flag is off, else "not_loaded"); `def` is
-	real (Validate.defs); the extensions store their entries and error on duplicates and built-in
-	names; boot validation (../shared/Validate) runs in `start` and throws every problem together;
-	the lifecycle, tick, signal, event and console wiring the real part needs is in place, calling
-	the empty hooks in "Hooks" below. The Quests server builder replaces the hooks and the api
-	bodies; the wiring and the shapes stay.
+	Quests: the server part (docs/framework/kits/quests.md). A part factory: Server.new() builds a
+	fresh part per runtime (the framework loader calls it), so each harness or server keeps its own
+	state.
 
 	  api: progress, claim, reroll, active, state, def, grant, pin, signals
 	       (Progressed, Completed, Claimed, Rotated)
@@ -17,7 +11,21 @@
 	  console: quests state [userId] (Studio or admins); quests progress <key> <amount> [userId],
 	           quests complete <questId> [userId], quests timeshift <seconds> (Studio only)
 
-	The module is a factory (`new`) so each harness or server keeps its own state.
+	How it fits together:
+	  - The save section is changed only inside Quests' own transactions (questTx): the load tx
+	    (config pruning + the deal), the fold, claim, reroll, grant, pin and the rotation tick.
+	    Each one folds this player's pending progress first; the section rules are ./Model.luau.
+	  - `progress` (and the sources, and `ackQuest`) only add to memory (`pend` deltas, `vals`
+	    absolute value-source reads) against an index over the player's active quests, rebuilt
+	    from the committed section after every Quests commit. It never opens a tx, so it is safe
+	    inside any game tx or reward handler. A completing increment flags the player: the 1 s
+	    tick folds flagged players (one tx each); everyone else folds every `foldSeconds` on their
+	    own phase, on leave and on shutdown.
+	  - A refused claim/reroll/grant/pin sets the reason in an upvalue and calls tx.retryLater()
+	    (nothing written, nothing logged); pending progress taken into a discarded tx goes back to
+	    memory. Only a custom reward handler can raise: that claim runs through pcall(ctx.tx).
+	  - Replication: extra.board after a commit that changed it; extra.prog (live values incl.
+	    pending) at most every `replicateSeconds`; extra.questOdds once at start.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -25,9 +33,11 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Modules = ReplicatedStorage:WaitForChild("Modules")
 local Shared = Modules:WaitForChild("Quests"):WaitForChild("shared")
 local Period = require(Shared:WaitForChild("Period"))
+local Deal = require(Shared:WaitForChild("Deal"))
 local QuestTypes = require(Shared:WaitForChild("Types"))
 local Validate = require(Shared:WaitForChild("Validate"))
 local SignalTable = require(script.SignalTable)
+local Model = require(script.Model)
 
 local function kit(name: string): any
 	return require(Modules:WaitForChild(name):WaitForChild("module")) :: any
@@ -61,9 +71,44 @@ local SOURCE_SIGNALS: { [string]: { string } } = {
 	Leaderboards = { "BoardRefreshed" },
 }
 
+-- the value source each module's signals re-read (polled instead when a signal can't be reached)
+local VALUE_SOURCE_OF: { [string]: string } = {
+	Economy = "currency",
+	Inventory = "itemOwned",
+	Rebirth = "rebirths",
+	Streak = "streakDay",
+	Leaderboards = "leaderboardRank",
+}
+
 local SIGNAL_NAMES = { "Progressed", "Completed", "Claimed", "Rotated" }
+local REWARD_PREFIX = "Quests:"
+local SLOT_KEY = Model.SLOT_KEY
 
 local EMPTY: { any } = table.freeze({})
+
+local function deepFreeze(v: any): any
+	if type(v) ~= "table" or table.isfrozen(v) then
+		return v
+	end
+	for _, child in v do
+		deepFreeze(child)
+	end
+	return table.freeze(v)
+end
+
+local function startsWith(s: any, prefix: string): boolean
+	return type(s) == "string" and string.sub(s, 1, #prefix) == prefix
+end
+
+type TxOpts = {
+	prune: boolean?,
+	normalize: boolean?,
+	protected: string?, -- the quest id: a custom reward handler may raise
+}
+
+local function userIdOf(player: any): any
+	return player.UserId
+end
 
 local Server = {}
 
@@ -79,6 +124,25 @@ function Server.new(): any
 	local initDone = false
 	local signals: any = SignalTable.new()
 	local part: any = {}
+
+	-- static facts from the config (built in init)
+	local order: { [string]: { string } } = {}
+	local chainOf: { [string]: string } = {}
+	local chainOrder: { string } = {}
+	local hasQuests = false
+	local needsRequires = false -- a quest's `requires` reads rebirths or items: re-index on their signals
+	local scheduled: { [string]: boolean } = {} -- event ids with a schedule
+
+	-- runtime state
+	local mem: { [any]: any } = {}
+	local windows: { [string]: number } = {} -- eventId -> window key (from EventStarted)
+	local rotateQueue: { any } = {}
+	local rotateSet: { [any]: boolean } = {}
+	local lastDay: number? = nil
+	local lastWeek: number? = nil
+	local nextPoll = 0
+	local primaryCurrency: string? = nil
+	local pollBuiltin: { string } = {} -- value sources whose module signal isn't reachable
 
 	--------------------------------------------------------------------------
 	-- Helpers
@@ -102,9 +166,7 @@ function Server.new(): any
 		if type(player) ~= "userdata" and type(player) ~= "table" then
 			return false
 		end
-		local ok, userId = pcall(function(): any
-			return player.UserId
-		end)
+		local ok, userId = pcall(userIdOf, player)
 		return ok and type(userId) == "number"
 	end
 
@@ -125,7 +187,7 @@ function Server.new(): any
 		if not isOn() then
 			return "disabled"
 		end
-		if not players[player] or not ctx.data.isLoaded(player) then
+		if not players[player] or mem[player] == nil or not ctx.data.isLoaded(player) then
 			return "not_loaded"
 		end
 		return nil
@@ -149,30 +211,1048 @@ function Server.new(): any
 		return nil
 	end
 
+	local function periodOf(kind: string, t: number): number
+		return Period.id(kind, t, cfg.utcOffsetHours, cfg.weekStartsOn)
+	end
+
+	-- the current period ids, recomputed only when the module clock moved (progress's hot path)
+	local periodAt: number? = nil
+	local periodNow: { [string]: number } = { daily = 0, weekly = 0 }
+	local function currentPeriod(kind: string): number
+		local t = now()
+		if t ~= periodAt then
+			periodAt = t
+			periodNow.daily = periodOf("daily", t)
+			periodNow.weekly = periodOf("weekly", t)
+		end
+		return periodNow[kind]
+	end
+
+	-- the current window key of an event, nil while it isn't active
+	local function windowOf(eventId: string): number?
+		local ok, active = pcall(ctx.events.isActive, eventId)
+		if not ok or not active then
+			return nil
+		end
+		local key = windows[eventId]
+		if key ~= nil then
+			return key
+		end
+		-- active but its start wasn't seen here: a scheduled window derives from the clock on
+		-- every server; this fallback (the UTC day) is what a hand-triggered one uses anyway
+		return Period.windowKey(now(), false)
+	end
+
+	local function makeEnv(player: any): any
+		local t = now()
+		local cache: { [string]: any } = {}
+		local function ownsItem(itemId: string): boolean
+			if cache.items == nil then
+				local owned: { [string]: boolean } = {}
+				local okList, list = pcall(function(): any
+					return ctx.deps[Inventory].list(player)
+				end)
+				if okList and type(list) == "table" then
+					for _, inst in list do
+						owned[inst.itemId] = true
+					end
+				end
+				cache.items = owned
+			end
+			return cache.items[itemId] == true
+		end
+		local function rebirths(): number
+			if cache.rebirths == nil then
+				local okCount, n = pcall(function(): any
+					return ctx.deps[Rebirth].count(player)
+				end)
+				cache.rebirths = if okCount and type(n) == "number" then n else 0
+			end
+			return cache.rebirths
+		end
+		return {
+			defs = defs,
+			cfg = cfg,
+			userId = player.UserId,
+			now = t,
+			period = { daily = periodOf("daily", t), weekly = periodOf("weekly", t) },
+			window = windowOf,
+			chains = cfg.chains,
+			chainOf = chainOf,
+			order = order,
+			chainOrder = chainOrder,
+			unlocked = function(def: any, s: any): boolean
+				local req = def.requires
+				if req == nil then
+					return true
+				end
+				if req.quests ~= nil then
+					for _, id in req.quests do
+						if s.done[id] == nil then
+							return false
+						end
+					end
+				end
+				if req.rebirths ~= nil then
+					if not ctx.isEnabled(Rebirth) or rebirths() < req.rebirths then
+						return false
+					end
+				end
+				if req.items ~= nil then
+					if not ctx.isEnabled(Inventory) then
+						return false
+					end
+					for _, itemId in req.items do
+						if not ownsItem(itemId) then
+							return false
+						end
+					end
+				end
+				return true
+			end,
+		}
+	end
+
 	--------------------------------------------------------------------------
-	-- Hooks (stubs: the Quests server builder fills these in)
+	-- Memory: pending progress and the index
+	--------------------------------------------------------------------------
+
+	local function newMem(player: any): any
+		local t = now()
+		local fold = cfg.foldSeconds
+		return {
+			player = player,
+			pend = {}, -- [questId] = { [objective] = delta }   counters, add sources, acks
+			vals = {}, -- [questId] = { [objective] = value }   value sources (absolute)
+			pendKey = {}, -- [questId] = the instance key the pending belongs to (set id / p)
+			hasPending = false,
+			flagged = false,
+			nextFold = t + (player.UserId % math.max(1, math.floor(fold))) + 1, -- staggered phase
+			quests = {}, -- [questId] = { def, base, complete, slotKind?, key? }
+			index = {}, -- counter key -> { entry }
+			ackIndex = {}, -- ack key -> { entry }
+			srcIndex = {}, -- source name -> { entry }
+			dirty = {}, -- [questId] = true: live values changed since the last send
+			anyDirty = false,
+			lastSend = -math.huge,
+			progOut = {},
+			progShape = true,
+			boardSig = nil,
+			stale = true,
+			ready = false, -- the load tx (pruning) has committed
+		}
+	end
+
+	local function live(m: any, q: any, oi: number): number
+		local v = m.vals[q.def.id]
+		if v ~= nil and v[oi] ~= nil then
+			return v[oi]
+		end
+		local p = m.pend[q.def.id]
+		return (q.base[oi] or 0) + (if p ~= nil then p[oi] or 0 else 0)
+	end
+
+	local function liveValues(m: any, q: any): { number }
+		local out: { number } = {}
+		for oi = 1, #q.def.objectives do
+			out[oi] = live(m, q, oi)
+		end
+		return out
+	end
+
+	local function liveComplete(m: any, q: any): boolean
+		for oi, o in q.def.objectives do
+			if not Model.objDone(o, live(m, q, oi)) then
+				return false
+			end
+		end
+		return true
+	end
+
+	local function markDirty(m: any, questId: string)
+		m.dirty[questId] = true
+		m.anyDirty = true
+	end
+
+	local function sameValues(a: any, b: any): boolean
+		if a == nil or b == nil or #a ~= #b then
+			return false
+		end
+		for i = 1, #a do
+			if a[i] ~= b[i] then
+				return false
+			end
+		end
+		return true
+	end
+
+	-- Rebuild the index over the player's active quests from the committed section.
+	local function rebuild(player: any)
+		local m = mem[player]
+		if m == nil or not ctx.data.isLoaded(player) then
+			return
+		end
+		local view = ctx.data.get(player)
+		local env = makeEnv(player)
+		local quests, index, ackIndex, srcIndex = {}, {}, {}, {}
+		for _, inst in Model.instances(view, env) do
+			local def = inst.def
+			local entry = inst.entry
+			local q = {
+				def = def,
+				id = def.id,
+				base = Model.values(def, entry.n),
+				complete = entry.s ~= 0 or (def.kind == "repeatable" and (entry.k or 0) >= def.cap),
+				slotKind = inst.slotKind,
+				key = if inst.slotKind then inst.setId else entry.p,
+			}
+			quests[def.id] = q
+			if not q.complete then
+				for oi, o in def.objectives do
+					local e = { q = q, oi = oi, o = o, target = Model.target(o) }
+					local map, key
+					if o.kind == "counter" then
+						map, key = index, o.key
+					elseif o.kind == "ack" then
+						map, key = ackIndex, o.key
+					else
+						map, key = srcIndex, o.source
+					end
+					local list = map[key]
+					if list == nil then
+						list = {}
+						map[key] = list
+					end
+					table.insert(list, e)
+				end
+			end
+		end
+		m.quests, m.index, m.ackIndex, m.srcIndex = quests, index, ackIndex, srcIndex
+		m.stale = false
+		m.progShape = true
+		-- pending of quests that are no longer tracked (or complete) is dropped
+		for _, map in { m.pend, m.vals } do
+			for id in map do
+				local q = quests[id]
+				if q == nil or q.complete then
+					map[id] = nil
+				end
+			end
+		end
+		for id in m.pendKey do
+			if m.pend[id] == nil and m.vals[id] == nil then
+				m.pendKey[id] = nil
+			end
+		end
+		m.hasPending = next(m.pend) ~= nil or next(m.vals) ~= nil
+		for id, q in quests do
+			if not sameValues(m.progOut[id], liveValues(m, q)) then
+				markDirty(m, id)
+			end
+		end
+		for id in m.progOut do
+			if quests[id] == nil then
+				m.anyDirty = true -- a quest left the board: the next send drops it
+			end
+		end
+	end
+
+	-- add `amount` to one indexed objective (capped at its target); true when it moved
+	local function addTo(m: any, e: any, amount: number): boolean
+		local q = e.q
+		local id = q.def.id
+		if q.complete then
+			return false
+		end
+		if q.slotKind ~= nil and q.key < currentPeriod(q.slotKind) then
+			return false -- the ended period's set, until this player's rotation
+		end
+		local cur = live(m, q, e.oi)
+		if cur >= e.target then
+			return false
+		end
+		local add = math.min(amount, e.target - cur)
+		local p = m.pend[id]
+		if p == nil then
+			p = {}
+			m.pend[id] = p
+		end
+		p[e.oi] = (p[e.oi] or 0) + add
+		m.pendKey[id] = q.key
+		m.hasPending = true
+		markDirty(m, id)
+		if cur + add >= e.target and liveComplete(m, q) then
+			m.flagged = true
+		end
+		return true
+	end
+
+	-- a value source read for one indexed threshold objective
+	local function setValue(m: any, e: any, value: any)
+		local q = e.q
+		if q.complete then
+			return
+		end
+		local v = Model.clampValue(value)
+		if v == live(m, q, e.oi) then
+			return
+		end
+		local id = q.def.id
+		local vals = m.vals[id]
+		if vals == nil then
+			vals = {}
+			m.vals[id] = vals
+		end
+		vals[e.oi] = v
+		m.pendKey[id] = q.key
+		m.hasPending = true
+		markDirty(m, id)
+		if Model.objDone(e.o, v) and liveComplete(m, q) then
+			m.flagged = true
+		end
+	end
+
+	local function readSource(player: any, name: string, params: any): any
+		local p = if type(params) == "table" then params else {}
+		local ok, value = pcall(function(): any
+			if name == "currency" then
+				return ctx.deps[Economy].balance(player, p.currency)
+			elseif name == "rebirths" then
+				return ctx.deps[Rebirth].count(player)
+			elseif name == "streakDay" then
+				return ctx.deps[Streak].get(player).day
+			elseif name == "itemOwned" then
+				local n = 0
+				for _, inst in ctx.deps[Inventory].list(player) do
+					if inst.itemId == p.item then
+						n += 1
+					end
+				end
+				return n
+			elseif name == "leaderboardRank" then
+				return (ctx.deps[Leaderboards].rank(player, p.board))
+			end
+			local spec = sources[name]
+			return if spec ~= nil then spec.read(player) else nil
+		end)
+		return if ok then value else nil
+	end
+
+	-- re-read value sources for this player's active threshold objectives (one source, or all)
+	local function readValues(player: any, only: string?, board: string?)
+		local m = mem[player]
+		if m == nil then
+			return
+		end
+		for name, list in m.srcIndex do
+			if only ~= nil and name ~= only then
+				continue
+			end
+			for _, e in list do
+				if e.o.kind ~= "threshold" then
+					continue
+				end
+				if board ~= nil and (type(e.o.params) ~= "table" or e.o.params.board ~= board) then
+					continue
+				end
+				setValue(m, e, readSource(player, name, e.o.params))
+			end
+		end
+	end
+
+	-- an add source's amount to every matching active `source` objective
+	local function addSource(player: any, name: string, amount: number, matches: (params: any) -> boolean)
+		local m = mem[player]
+		if m == nil or not isOn() then
+			return
+		end
+		local list = m.srcIndex[name]
+		if list == nil then
+			return
+		end
+		for _, e in list do
+			if e.o.kind == "source" and matches(if type(e.o.params) == "table" then e.o.params else {}) then
+				addTo(m, e, amount)
+			end
+		end
+	end
+
+	--------------------------------------------------------------------------
+	-- Replication
+	--------------------------------------------------------------------------
+
+	local function signature(v: any): string
+		if type(v) ~= "table" then
+			return tostring(v)
+		end
+		local keys = {}
+		for k in v do
+			table.insert(keys, tostring(k))
+		end
+		table.sort(keys)
+		local parts = {}
+		for _, k in keys do
+			local value = v[k]
+			if value == nil then
+				value = v[tonumber(k)]
+			end
+			table.insert(parts, k .. "=" .. signature(value))
+		end
+		return "{" .. table.concat(parts, ",") .. "}"
+	end
+
+	local function buildBoard(player: any): any
+		local view = ctx.data.get(player)
+		local env = makeEnv(player)
+		local board: any = { list = {}, waiting = {}, pins = table.clone(view.pins) }
+		for _, inst in Model.instances(view, env) do
+			local def, entry = inst.def, inst.entry
+			if inst.slotKind ~= nil then
+				local key = SLOT_KEY[inst.slotKind]
+				local set = board[key]
+				if set == nil then
+					set = {
+						id = inst.setId,
+						endsAt = Period.endsAt(inst.slotKind, inst.setId :: number, cfg.utcOffsetHours),
+						slots = {},
+					}
+					board[key] = set
+				end
+				table.insert(set.slots, { q = def.id, s = entry.s, r = entry.r })
+			else
+				local row: any = { q = def.id, s = entry.s }
+				if def.kind == "repeatable" then
+					row.k = entry.k or 0
+					row.cap = def.cap
+					if row.k >= def.cap then
+						row.s = 2
+					end
+				end
+				if type(entry.p) == "number" then
+					row.p = entry.p
+				end
+				table.insert(board.list, row)
+			end
+		end
+		for _, w in view.waiting do
+			if defs[w.q] ~= nil then
+				table.insert(board.waiting, { q = w.q, k = w.k, p = w.p })
+			end
+		end
+		return board
+	end
+
+	local function publishBoard(player: any)
+		local m = mem[player]
+		if m == nil or not ctx.data.isLoaded(player) then
+			return
+		end
+		local board = buildBoard(player)
+		local sig = signature(board)
+		if sig ~= m.boardSig then
+			m.boardSig = sig
+			ctx.replicate.set(player, "board", board)
+		end
+	end
+
+	local function sendProg(player: any)
+		local m = mem[player]
+		if m == nil then
+			return
+		end
+		local out: { [string]: any }
+		local moved: { string } = {}
+		if m.progShape then
+			-- the set of quests changed (a rebuild): walk them all
+			out = {}
+			for id, q in m.quests do
+				local old = m.progOut[id]
+				if m.dirty[id] or old == nil then
+					local values = liveValues(m, q)
+					if old ~= nil and sameValues(old, values) then
+						out[id] = old
+					else
+						out[id] = table.freeze(values)
+						if old ~= nil or m.dirty[id] then
+							table.insert(moved, id)
+						end
+					end
+				else
+					out[id] = old
+				end
+			end
+			m.progShape = false
+		else
+			-- only progress since the last send: replace just those arrays
+			out = table.clone(m.progOut)
+			local quests, pend, vals, count = m.quests, m.pend, m.vals, 0
+			for id in m.dirty do
+				local q = quests[id]
+				if q ~= nil then
+					local base, p, v = q.base, pend[id], vals[id]
+					local values = table.create(#base)
+					for oi = 1, #base do
+						local set = if v ~= nil then v[oi] else nil
+						values[oi] = if set ~= nil
+							then set
+							else base[oi] + (if p ~= nil then p[oi] or 0 else 0)
+					end
+					out[id] = table.freeze(values)
+					count += 1
+					moved[count] = id
+				end
+			end
+		end
+		m.progOut = out
+		m.dirty = {}
+		m.anyDirty = false
+		m.lastSend = now()
+		ctx.replicate.set(player, "prog", out)
+		for _, id in moved do
+			signals.Progressed:Fire(player, id, out[id])
+		end
+	end
+
+	local function publishEmpty(player: any)
+		local m = mem[player]
+		if m ~= nil then
+			m.boardSig = nil
+			m.progOut = {}
+		end
+		ctx.replicate.set(player, "board", {})
+		ctx.replicate.set(player, "prog", {})
+	end
+
+	--------------------------------------------------------------------------
+	-- Transactions
+	--------------------------------------------------------------------------
+
+	-- the pending progress taken into a tx goes back to memory when that tx doesn't commit
+	local function restore(m: any, pend: any, vals: any, keys: any)
+		for id, p in pend do
+			local cur = m.pend[id]
+			if cur == nil then
+				m.pend[id] = p
+			else
+				for oi, d in p do
+					cur[oi] = (cur[oi] or 0) + d
+				end
+			end
+			m.hasPending = true
+		end
+		for id, v in vals do
+			local cur = m.vals[id]
+			if cur == nil then
+				m.vals[id] = v
+			else
+				for oi, value in v do
+					if cur[oi] == nil then
+						cur[oi] = value
+					end
+				end
+			end
+			m.hasPending = true
+		end
+		for id, key in keys do
+			if m.pendKey[id] == nil then
+				m.pendKey[id] = key
+			end
+		end
+	end
+
+	-- fold pending progress into the working copy; completions go to out.completed
+	local function applyPending(s: any, env: any, pend: any, vals: any, keys: any, out: any)
+		local ids: { string } = {}
+		for id in pend do
+			table.insert(ids, id)
+		end
+		for id in vals do
+			if pend[id] == nil then
+				table.insert(ids, id)
+			end
+		end
+		table.sort(ids)
+		for _, id in ids do
+			local def = defs[id]
+			if def == nil then
+				continue
+			end
+			local entry, slotKind, setId = Model.current(s, def, env, true)
+			-- every skip below means the index is out of date: rebuild it after the commit
+			if entry == nil or entry.s ~= 0 then
+				out.structural = true
+				continue
+			end
+			if def.kind == "repeatable" and (entry.k or 0) >= def.cap then
+				out.structural = true
+				continue
+			end
+			local key = if slotKind ~= nil then setId else entry.p
+			if keys[id] ~= key then
+				out.structural = true
+				continue -- pending of an ended period's or window's instance
+			end
+			if
+				slotKind ~= nil
+				and env.now >= Period.endsAt(slotKind, setId :: number, cfg.utcOffsetHours)
+			then
+				out.structural = true
+				continue -- nothing completes after its period
+			end
+			local n = Model.values(def, entry.n)
+			local p, v = pend[id], vals[id]
+			for oi, o in def.objectives do
+				if v ~= nil and v[oi] ~= nil then
+					n[oi] = v[oi]
+				elseif p ~= nil and p[oi] ~= nil then
+					n[oi] = math.min(Model.target(o), n[oi] + p[oi])
+				end
+			end
+			entry.n = n
+			out.newValues[id] = n
+			if Model.complete(def, n) then
+				entry.s = 1
+				table.insert(out.completed, id)
+			end
+		end
+	end
+
+	--[[
+		One Quests transaction for `player`: (pruning), (the deal), the fold, then `body`.
+		body(tx, s, env, out) sets out.refusal (and calls tx.retryLater) to refuse.
+		Returns (committed, out). After a commit: the index is rebuilt, the board and live
+		values are published, Rotated / Completed fire, then autoClaim runs (its own claim tx).
+	]]
+	local function questTx(player: any, opts: TxOpts, body: ((any, any, any, any) -> ())?): (boolean, any)
+		local m = mem[player]
+		local out: any =
+			{ rotated = {}, completed = {}, structural = false, refusal = nil, after = {}, newValues = {} }
+		if m == nil then
+			out.refusal = "not_loaded"
+			return false, out
+		end
+		local pend, vals, keys = m.pend, m.vals, m.pendKey
+		local wasFlagged = m.flagged
+		m.pend, m.vals, m.pendKey, m.hasPending = {}, {}, {}, false
+		m.flagged = false
+		local started = false
+		local function fn(tx: any)
+			started = true
+			local s = ctx.section(tx)
+			local env = makeEnv(player)
+			if opts.prune then
+				Model.prune(s, env)
+			end
+			if opts.normalize then
+				Model.normalize(s, env, out)
+			end
+			applyPending(s, env, pend, vals, keys, out)
+			if body ~= nil then
+				body(tx, s, env, out)
+			end
+		end
+		local ok, committed = pcall(ctx.tx, player, fn)
+		if not ok then
+			restore(m, pend, vals, keys)
+			m.flagged = m.flagged or wasFlagged
+			if opts.protected == nil or not started then
+				error(committed, 0)
+			end
+			ctx.log.warn(
+				`claim '{opts.protected}': a reward handler errored; nothing granted: {tostring(committed)}`
+			)
+			out.refusal = "reward_failed"
+			return false, out
+		end
+		if committed ~= true then
+			restore(m, pend, vals, keys)
+			m.flagged = m.flagged or wasFlagged
+			out.refusal = out.refusal or "not_loaded"
+			return false, out
+		end
+		-- committed
+		local plain = not out.structural
+			and #out.completed == 0
+			and body == nil
+			and not opts.prune
+			and not opts.normalize
+		if mem[player] ~= nil then
+			if plain then
+				-- a fold that completed nothing: the folded values are the new base, same index
+				for id, n in out.newValues do
+					local q = m.quests[id]
+					if q ~= nil then
+						q.base = n
+					end
+				end
+			else
+				rebuild(player)
+				readValues(player)
+				publishBoard(player)
+				sendProg(player)
+			end
+		end
+		for _, r in out.rotated do
+			signals.Rotated:Fire(player, r.kind, r.periodId)
+		end
+		for _, id in out.completed do
+			signals.Completed:Fire(player, id)
+		end
+		for _, fn2 in out.after do
+			fn2()
+		end
+		for _, id in out.completed do
+			local def = defs[id]
+			if def ~= nil and def.autoClaim and mem[player] ~= nil then
+				part.api.claim(player, id)
+			end
+		end
+		return true, out
+	end
+
+	local function fold(player: any)
+		local m = mem[player]
+		if m == nil or not m.ready or not isOn() then
+			return
+		end
+		questTx(player, {})
+	end
+
+	--------------------------------------------------------------------------
+	-- Rewards (inside the claim tx)
+	--------------------------------------------------------------------------
+
+	-- grants every reward of `def`; a refusal reason, or nil when everything was granted
+	local function grantRewards(tx: any, player: any, def: any): string?
+		local reason = REWARD_PREFIX .. def.id
+		local copies = 0
+		for _, r in def.reward do
+			if r.kind == "item" then
+				copies += r.count or 1
+			elseif r.kind == "roll" then
+				copies += 1
+			end
+		end
+		if copies > 0 and ctx.isEnabled(Inventory) then
+			if ctx.depsTx[Inventory].count(tx) + copies > ctx.deps[Inventory].cap(player) then
+				return "inventory_full"
+			end
+		end
+		for _, r in def.reward do
+			if r.kind == "currency" then
+				if not ctx.depsTx[Economy].grant(tx, r.amount, reason, r.currency) then
+					return "reward_failed"
+				end
+			elseif r.kind == "item" then
+				for _ = 1, r.count or 1 do
+					if ctx.depsTx[Inventory].add(tx, r.item, { source = reason }) == nil then
+						return "reward_failed"
+					end
+				end
+			elseif r.kind == "roll" then
+				-- a free roll at luck exactly 1 (the disclosed extra.questOdds), never session luck
+				local got, info = ctx.depsTx[Rarity].roll(tx, r.table, 1, { grant = true, reason = reason })
+				if got == nil then
+					return if type(info) == "table" and info.reason == "inventory_full"
+						then "inventory_full"
+						else "reward_failed"
+				end
+			elseif r.kind == "custom" then
+				local fn = rewards[r.handler]
+				if fn == nil then
+					return "reward_failed"
+				end
+				fn(tx, player, r.params, def.id)
+			end
+		end
+		return nil
+	end
+
+	local function hasCustom(def: any): boolean
+		for _, r in def.reward do
+			if r.kind == "custom" then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function refuse(tx: any, out: any, reason: string)
+		out.refusal = reason
+		tx.retryLater()
+	end
+
+	--------------------------------------------------------------------------
+	-- Hooks
 	--------------------------------------------------------------------------
 
 	-- first tx on load: config pruning + the deal (docs: "Save data", "The deal")
-	local function onLoaded(_player: any) end
+	local function onLoaded(player: any)
+		local m = newMem(player)
+		mem[player] = m
+		if not isOn() then
+			publishEmpty(player)
+			return
+		end
+		local ok = questTx(player, { prune = true, normalize = true })
+		if ok and mem[player] ~= nil then
+			m.ready = true
+			sendProg(player)
+		end
+	end
+
 	-- fold pending progress before the final save
-	local function onRemoving(_player: any) end
+	local function onRemoving(player: any)
+		local m = mem[player]
+		if m ~= nil and m.hasPending then
+			pcall(fold, player)
+		end
+		mem[player] = nil
+		rotateSet[player] = nil
+	end
+
 	-- fold every player's pending progress (BindToClose)
-	local function onShutdown() end
-	-- 1 s: completions folded, staggered folds, rotation (rotatePerTick), live-progress sends, polls
-	local function onTick(_dt: number) end
+	local function onShutdown()
+		for player, m in mem do
+			if m.hasPending then
+				pcall(fold, player)
+			end
+		end
+	end
+
+	local function queueRotation(player: any)
+		if not rotateSet[player] then
+			rotateSet[player] = true
+			table.insert(rotateQueue, player)
+		end
+	end
+
+	local function onTick(_dt: number)
+		if not hasQuests or not isOn() then
+			return
+		end
+		local t = now()
+		local d = Period.day(t, cfg.utcOffsetHours)
+		local w = Period.week(t, cfg.utcOffsetHours, cfg.weekStartsOn)
+		if d ~= lastDay or w ~= lastWeek then
+			for player in mem do
+				queueRotation(player)
+			end
+			lastDay, lastWeek = d, w
+		end
+		-- the rotation after a reset (or an ended event, a flag turned on): rotatePerTick players
+		local budget = cfg.rotatePerTick
+		while budget > 0 and #rotateQueue > 0 do
+			local player = table.remove(rotateQueue, 1)
+			rotateSet[player] = nil
+			local m = mem[player]
+			if m ~= nil and ctx.data.isLoaded(player) then
+				budget -= 1
+				local ok = questTx(player, { prune = not m.ready, normalize = true })
+				if ok then
+					m.ready = true
+				end
+			end
+		end
+		local poll = t >= nextPoll
+		if poll then
+			nextPoll = t + cfg.sourcePollSeconds
+		end
+		for player, m in mem do
+			if not m.ready then
+				continue
+			end
+			if m.stale then
+				rebuild(player)
+				readValues(player)
+				publishBoard(player)
+			end
+			if m.flagged then
+				fold(player)
+			elseif t >= m.nextFold then
+				if m.hasPending then
+					fold(player)
+				end
+			end
+			if t >= m.nextFold then
+				local step = cfg.foldSeconds
+				m.nextFold += math.max(step, math.ceil((t - m.nextFold) / step) * step)
+			end
+			if poll then
+				for name, spec in sources do
+					if spec.changed == nil and m.srcIndex[name] ~= nil then
+						readValues(player, name)
+					end
+				end
+				for _, name in pollBuiltin do
+					if m.srcIndex[name] ~= nil then
+						readValues(player, name)
+					end
+				end
+			end
+			if m.anyDirty and t - m.lastSend >= cfg.replicateSeconds then
+				sendProg(player)
+			end
+		end
+	end
+
 	-- the flag flipped: publish the (empty or full) board
-	local function onFlagChanged(_on: boolean) end
+	local function onFlagChanged(on: boolean)
+		for player, m in mem do
+			if on then
+				m.stale = true
+				queueRotation(player)
+			else
+				publishEmpty(player)
+			end
+		end
+	end
+
 	-- framework EventStarted / EventEnded (EventContext: id, startedAt, endsAt)
-	local function onEventStarted(_event: any) end
-	local function onEventEnded(_event: any) end
+	local function onEventStarted(event: any)
+		if type(event) ~= "table" or type(event.id) ~= "string" or type(event.startedAt) ~= "number" then
+			return
+		end
+		local key = Period.windowKey(event.startedAt, scheduled[event.id] == true)
+		if windows[event.id] == nil or key > windows[event.id] then
+			windows[event.id] = key
+		end
+		for _, m in mem do
+			m.stale = true
+		end
+	end
+
+	local function onEventEnded(event: any)
+		if type(event) ~= "table" or type(event.id) ~= "string" then
+			return
+		end
+		for player, m in mem do
+			m.stale = true
+			queueRotation(player) -- complete-unclaimed event quests move to waiting
+		end
+	end
+
 	-- a dependency signal a built-in source reads (module name, signal name, the signal's args packed)
-	local function onDepSignal(_module: string, _signal: string, _args: { any }) end
+	local function onDepSignal(moduleName: string, signalName: string, args: { any })
+		if not isOn() then
+			return
+		end
+		if moduleName == "Leaderboards" then
+			local board = args[1]
+			for player in mem do
+				readValues(player, "leaderboardRank", board)
+			end
+			return
+		end
+		local player = args[1]
+		local m = mem[player]
+		if m == nil then
+			return
+		end
+		if m.stale then
+			rebuild(player)
+		end
+		if moduleName == "Economy" then
+			local currency, delta, reason = args[2], args[4], args[5]
+			if type(delta) == "number" and delta > 0 and not startsWith(reason, REWARD_PREFIX) then
+				addSource(player, "currencyEarned", math.floor(delta), function(params: any): boolean
+					local want = params.currency
+					if want == nil then
+						if primaryCurrency == nil then
+							local okPrimary, id = pcall(function(): any
+								return ctx.deps[Economy].primaryCurrency()
+							end)
+							primaryCurrency = if okPrimary then id else nil
+						end
+						want = primaryCurrency
+					end
+					return want == currency
+				end)
+			end
+			readValues(player, "currency")
+		elseif moduleName == "Inventory" then
+			local inst = args[2]
+			if
+				signalName == "ItemAdded"
+				and type(inst) == "table"
+				and not startsWith(inst.source, REWARD_PREFIX)
+			then
+				addSource(player, "itemCollected", 1, function(params: any): boolean
+					if params.item ~= nil and params.item ~= inst.itemId then
+						return false
+					end
+					if params.rarity ~= nil then
+						local okDef, def = pcall(function(): any
+							return ctx.deps[Items].get(inst.itemId)
+						end)
+						return okDef and type(def) == "table" and def.rarity == params.rarity
+					end
+					return true
+				end)
+			end
+			readValues(player, "itemOwned")
+			if needsRequires then
+				m.stale = true
+			end
+		elseif moduleName == "Rebirth" then
+			addSource(player, "rebirthDone", 1, function(): boolean
+				return true
+			end)
+			readValues(player, "rebirths")
+			if needsRequires then
+				m.stale = true
+			end
+		elseif moduleName == "Streak" then
+			readValues(player, "streakDay")
+		end
+	end
+
 	-- a registered value source's `changed` fired for a player
-	local function onSourceChanged(_name: string, _player: any) end
+	local function onSourceChanged(name: string, player: any)
+		if not isOn() or mem[player] == nil then
+			return
+		end
+		readValues(player, name)
+	end
+
 	-- ackQuest: complete matching ack objectives of active quests once each (never claims)
-	local function onAck(_player: any, _key: string): boolean
-		return false
+	local function onAck(player: any, key: string): boolean
+		local m = mem[player]
+		if m == nil then
+			return false
+		end
+		if m.stale then
+			rebuild(player)
+		end
+		local moved = false
+		for _, e in m.ackIndex[key] or {} do
+			moved = addTo(m, e, 1) or moved
+		end
+		return moved
+	end
+
+	-- fill every objective of a tracked quest through the same path as server progress (console)
+	local function fill(player: any, questId: string): boolean
+		local m = mem[player]
+		if m == nil then
+			return false
+		end
+		if m.stale then
+			rebuild(player)
+		end
+		local q = m.quests[questId]
+		if q == nil or q.complete then
+			return false
+		end
+		for oi, o in q.def.objectives do
+			local e = { q = q, oi = oi, o = o, target = Model.target(o) }
+			if o.kind == "threshold" then
+				setValue(m, e, if Model.isRank(o) then 1 else o.target)
+			else
+				addTo(m, e, e.target)
+			end
+		end
+		return true
 	end
 
 	--------------------------------------------------------------------------
@@ -184,22 +1264,124 @@ function Server.new(): any
 	function api.progress(player: any, key: any, amount: any): boolean
 		needPlayer("progress", player)
 		needString("progress", "key", key)
-		if refusal(player) ~= nil then
+		-- the hot path: `mem` holds exactly the players loaded here (onLoaded .. onPlayerRemoving)
+		local m = mem[player]
+		if m == nil or not m.ready or (cfg.flag ~= nil and not isOn()) then
 			return false
 		end
-		local _ = amount
-		return false
+		local n = if amount == nil then 1 else amount
+		if type(n) ~= "number" or n ~= n or n <= 0 or n > cfg.maxAmount then
+			return false
+		end
+		n = math.max(1, math.floor(n))
+		if m.stale then
+			rebuild(player)
+		end
+		local list = m.index[key]
+		if list == nil then
+			return false
+		end
+		currentPeriod("daily") -- refresh the period cache once for this call
+		-- addTo, inlined for counters (no value-source reads to look at): this runs per call
+		local pend, moved = m.pend, false
+		for _, e in list do
+			local q = e.q
+			if q.complete or (q.slotKind ~= nil and q.key < periodNow[q.slotKind]) then
+				continue
+			end
+			local id, oi, target = q.id, e.oi, e.target
+			local p = pend[id]
+			local cur = (q.base[oi] or 0) + (if p ~= nil then p[oi] or 0 else 0)
+			if cur >= target then
+				continue
+			end
+			local add = if n < target - cur then n else target - cur
+			if p == nil then
+				p = {}
+				pend[id] = p
+			end
+			p[oi] = (p[oi] or 0) + add
+			m.pendKey[id] = q.key
+			m.dirty[id] = true
+			moved = true
+			if cur + add >= target and liveComplete(m, q) then
+				m.flagged = true
+			end
+		end
+		if moved then
+			m.hasPending = true
+			m.anyDirty = true
+		end
+		return moved
 	end
 
 	function api.claim(player: any, questId: any): (boolean, string?)
 		needPlayer("claim", player)
 		needString("claim", "questId", questId)
-		return false, refusal(player) or "not_loaded"
+		local why = refusal(player)
+		if why ~= nil then
+			return false, why
+		end
+		local def = defs[questId]
+		if def == nil then
+			return false, "unknown_quest"
+		end
+		local ok, out = questTx(player, {
+			normalize = true,
+			prune = not mem[player].ready,
+			protected = if hasCustom(def) then def.id else nil,
+		}, function(tx: any, s: any, env: any, out: any)
+			local target, reason = Model.findClaim(s, def, env)
+			if target == nil then
+				refuse(tx, out, reason or "not_active")
+				return
+			end
+			-- the claim record
+			if target.where == "waiting" then
+				table.remove(s.waiting, target.index)
+			elseif target.where == "slot" or def.kind == "event" then
+				target.entry.s = 2 -- claimed in this period / window
+			elseif def.kind == "repeatable" then
+				local e = target.entry
+				e.k = (e.k or 0) + 1
+				e.n = Model.zeros(def)
+				e.s = 0
+				s.granted[def.id] = nil
+			else -- chain, oneTime: the claim ledger; the next chain step is now current
+				s.done[def.id] = env.now
+				s.prog[def.id] = nil
+				s.granted[def.id] = nil
+				local i = table.find(s.pins, def.id)
+				if i ~= nil then
+					table.remove(s.pins, i)
+				end
+			end
+			-- and every reward, in the same tx
+			local failed = grantRewards(tx, player, def)
+			if failed ~= nil then
+				refuse(tx, out, failed)
+				return
+			end
+			out.structural = true
+			table.insert(out.after, function()
+				signals.Claimed:Fire(player, def.id, def.reward)
+				if def.funnel ~= nil then
+					ctx.analytics.funnel(player, def.funnel)
+				end
+				ctx.analytics.custom(player, "QuestClaimed", 1, { quest = def.id, kind = def.kind })
+			end)
+		end)
+		if not ok then
+			return false, out.refusal
+		end
+		if mem[player] ~= nil then
+			mem[player].ready = true
+		end
+		return true, nil
 	end
 
 	function api.reroll(player: any, kind: any, slot: any): (boolean, string)
 		needPlayer("reroll", player)
-		local _ = slot
 		local why = refusal(player)
 		if why ~= nil then
 			return false, why
@@ -207,18 +1389,180 @@ function Server.new(): any
 		if kind ~= "daily" and kind ~= "weekly" then
 			return false, "bad_kind"
 		end
-		return false, "not_loaded"
+		local count = cfg[kind].count
+		if type(slot) ~= "number" or slot ~= math.floor(slot) or slot < 1 or slot > count then
+			return false, "bad_slot"
+		end
+		local limit = cfg[kind].rerollsPerSlot
+		local result: string? = nil
+		local ok, out = questTx(
+			player,
+			{ normalize = true, prune = not mem[player].ready },
+			function(tx: any, s: any, env: any, out: any)
+				local set = s[SLOT_KEY[kind]]
+				local entry = set.slots[slot]
+				if entry == nil then
+					refuse(tx, out, "bad_slot")
+					return
+				end
+				local def = defs[entry.q]
+				if entry.s ~= 0 or def == nil or def.kind ~= kind then
+					refuse(tx, out, "slot_done")
+					return
+				end
+				if limit <= 0 or entry.r >= limit then
+					refuse(tx, out, "no_rerolls")
+					return
+				end
+				local candidates = Model.snapshotCandidates(set, env, kind)
+				local n = entry.r + 1
+				local weights: { [string]: number } = {}
+				for _, id in candidates do
+					weights[id] = defs[id].weight
+				end
+				local id = Deal.pick(
+					candidates,
+					weights,
+					Deal.seed(env.userId, kind, set.id, cfg.poolVersion, slot, n)
+				)
+				if id == nil then
+					refuse(tx, out, "pool_empty")
+					return
+				end
+				set.seen[id] = true
+				set.slots[slot] = { q = id, n = Model.zeros(defs[id]), s = 0, r = n }
+				local pinned = table.find(s.pins, entry.q)
+				if pinned ~= nil then
+					table.remove(s.pins, pinned)
+				end
+				out.structural = true
+				result = id
+			end
+		)
+		if not ok then
+			return false, out.refusal
+		end
+		if mem[player] ~= nil then
+			mem[player].ready = true
+		end
+		return true, result :: string
+	end
+
+	local function questView(inst: any, snapshot: any, m: any): any
+		local def, entry = inst.def, inst.entry
+		local q = m.quests[def.id]
+		local values = if q ~= nil then liveValues(m, q) else Model.values(def, entry.n)
+		local status = if entry.s == 2 then "claimed" elseif entry.s == 1 then "complete" else "active"
+		if def.kind == "repeatable" and (entry.k or 0) >= def.cap then
+			status = "claimed"
+		end
+		if status == "active" and Model.complete(def, values) then
+			status = "complete"
+		end
+		local objectives = {}
+		for oi, o in def.objectives do
+			table.insert(objectives, {
+				kind = o.kind,
+				key = o.key,
+				source = o.source,
+				value = values[oi] or 0,
+				target = Model.target(o),
+			})
+		end
+		local out: any = {
+			id = def.id,
+			kind = def.kind,
+			status = status,
+			pinned = table.find(snapshot.pins, def.id) ~= nil,
+			objectives = objectives,
+			reward = def.reward,
+		}
+		if inst.slotKind ~= nil then
+			out.slot = inst.slot
+			out.periodId = inst.setId
+			out.endsAt = Period.endsAt(inst.slotKind, inst.setId, cfg.utcOffsetHours)
+			out.rerollsLeft = math.max(0, cfg[inst.slotKind].rerollsPerSlot - (entry.r or 0))
+		elseif type(entry.p) == "number" then
+			out.periodId = entry.p
+		end
+		if def.kind == "repeatable" then
+			out.claims = entry.k or 0
+			out.cap = def.cap
+			out.endsAt = Period.endsAt(def.period, entry.p, cfg.utcOffsetHours)
+		end
+		return out
 	end
 
 	function api.active(player: any): { QuestTypes.QuestView }
 		needPlayer("active", player)
-		return EMPTY :: any
+		if refusal(player) ~= nil then
+			return EMPTY :: any
+		end
+		local m = mem[player]
+		if m.stale then
+			rebuild(player)
+		end
+		local snapshot = ctx.data.get(player)
+		local env = makeEnv(player)
+		local list = {}
+		for _, inst in Model.instances(snapshot, env) do
+			table.insert(list, questView(inst, snapshot, m))
+		end
+		for _, w in snapshot.waiting do
+			local def = defs[w.q]
+			if def == nil then
+				continue
+			end
+			local objectives = {}
+			for _, o in def.objectives do
+				local target = Model.target(o)
+				table.insert(
+					objectives,
+					{ kind = o.kind, key = o.key, source = o.source, value = target, target = target }
+				)
+			end
+			table.insert(list, {
+				id = def.id,
+				kind = def.kind,
+				status = "complete",
+				periodId = w.p,
+				waiting = true,
+				pinned = false,
+				objectives = objectives,
+				reward = def.reward,
+			})
+		end
+		return deepFreeze(list)
 	end
 
 	function api.state(player: any, questId: any): QuestTypes.QuestState?
 		needPlayer("state", player)
 		needString("state", "questId", questId)
-		return nil
+		local def = defs[questId]
+		if def == nil or refusal(player) ~= nil then
+			return nil
+		end
+		local m = mem[player]
+		if m.stale then
+			rebuild(player)
+		end
+		local snapshot = ctx.data.get(player)
+		local env = makeEnv(player)
+		local status, entry = Model.state(snapshot, def, env)
+		local out: any = { status = status }
+		if entry ~= nil then
+			local q = m.quests[def.id]
+			out.values = if q ~= nil then liveValues(m, q) else Model.values(def, entry.n)
+			if status == "active" and Model.complete(def, out.values) then
+				out.status = "complete"
+			end
+			if def.kind == "repeatable" then
+				out.claims = entry.k or 0
+			end
+			local _, slotKind, setId = Model.current(snapshot, def, env, false)
+			out.periodId = if slotKind ~= nil then setId else entry.p
+		end
+		return deepFreeze(out)
 	end
 
 	function api.def(questId: any): QuestTypes.Quest?
@@ -229,14 +1573,78 @@ function Server.new(): any
 	function api.grant(player: any, questId: any): (boolean, string?)
 		needPlayer("grant", player)
 		needString("grant", "questId", questId)
-		return false, refusal(player) or "not_loaded"
+		local why = refusal(player)
+		if why ~= nil then
+			return false, why
+		end
+		local def = defs[questId]
+		if def == nil then
+			return false, "unknown_quest"
+		end
+		if def.offer ~= "grant" or (def.kind ~= "oneTime" and def.kind ~= "repeatable") then
+			return false, "not_grantable"
+		end
+		local ok, out = questTx(
+			player,
+			{ normalize = true, prune = not mem[player].ready },
+			function(tx: any, s: any, env: any, out: any)
+				if def.kind == "oneTime" and s.done[def.id] ~= nil then
+					refuse(tx, out, "claimed")
+				elseif s.granted[def.id] == true then
+					refuse(tx, out, "already_active")
+				elseif def.retired or not env.unlocked(def, s) then
+					refuse(tx, out, "locked")
+				else
+					s.granted[def.id] = true
+					out.structural = true
+				end
+			end
+		)
+		if not ok then
+			return false, out.refusal
+		end
+		return true, nil
 	end
 
 	function api.pin(player: any, questId: any, on: any): (boolean, string?)
 		needPlayer("pin", player)
 		needString("pin", "questId", questId)
-		local _ = on
-		return false, refusal(player) or "not_loaded"
+		local why = refusal(player)
+		if why ~= nil then
+			return false, why
+		end
+		local def = defs[questId]
+		if def == nil then
+			return false, "unknown_quest"
+		end
+		local ok, out = questTx(
+			player,
+			{ normalize = true, prune = not mem[player].ready },
+			function(tx: any, s: any, env: any, out: any)
+				local at = table.find(s.pins, def.id)
+				if on ~= true then
+					if at ~= nil then
+						table.remove(s.pins, at)
+						out.structural = true
+					end
+					return
+				end
+				if Model.current(s, def, env, false) == nil then
+					refuse(tx, out, "not_active")
+				elseif at == nil then
+					if #s.pins >= cfg.pinMax then
+						refuse(tx, out, "pin_limit")
+					else
+						table.insert(s.pins, def.id)
+						out.structural = true
+					end
+				end
+			end
+		)
+		if not ok then
+			return false, out.refusal
+		end
+		return true, nil
 	end
 
 	api.signals = signals
@@ -354,12 +1762,13 @@ function Server.new(): any
 				return "no loaded player"
 			end
 			local lines = { `quests for {p.UserId} (flag {if isOn() then "on" else "off"}):` }
-			for _, view in api.active(p) do
+			for _, v in api.active(p) do
 				local parts = {}
-				for _, o in view.objectives do
+				for _, o in v.objectives do
 					table.insert(parts, `{o.value}/{o.target}`)
 				end
-				table.insert(lines, `  {view.id} [{view.kind}] {view.status} {table.concat(parts, " ")}`)
+				local where = if v.waiting then " (waiting)" else ""
+				table.insert(lines, `  {v.id} [{v.kind}] {v.status}{where} {table.concat(parts, " ")}`)
 			end
 			if #lines == 1 then
 				table.insert(lines, "  (none)")
@@ -392,13 +1801,11 @@ function Server.new(): any
 			if def == nil then
 				return `unknown quest '{tostring(questId)}'`
 			end
-			local filled = false
-			for _, o in def.objectives do
-				if o.kind == "counter" and type(o.key) == "string" and type(o.target) == "number" then
-					filled = api.progress(p, o.key, o.target) or filled
-				end
+			if refusal(p) ~= nil then
+				return `{def.id}: not filled ({refusal(p)})`
 			end
-			return `{def.id}: {if filled then "filled" else "not filled (not active, or no counter objective)"}`
+			local filled = fill(p, def.id)
+			return `{def.id}: {if filled then "filled" else "not filled (not active, or already complete)"}`
 		end, "quests complete <questId> [userId]: fill every objective (Studio)")
 		ctx.console.register("timeshift", function(_caller: any, seconds: any): string
 			if not ctx.isStudio then
@@ -436,11 +1843,44 @@ function Server.new(): any
 			end
 		end
 		defs = Validate.defs(cfg)
-		for _, def in defs do
+		order = { daily = {}, weekly = {}, chain = {}, oneTime = {}, repeatable = {}, event = {} }
+		hasQuests = false
+		needsRequires = false
+		for id, def in defs do
+			hasQuests = true
+			if order[def.kind] ~= nil then
+				table.insert(order[def.kind], id)
+			end
 			for _, o in def.objectives do
 				if type(o) == "table" and o.kind == "ack" and type(o.key) == "string" then
 					ackKeys[o.key] = true
 				end
+			end
+			local req = def.requires
+			if req ~= nil and (req.rebirths ~= nil or req.items ~= nil) then
+				needsRequires = true
+			end
+		end
+		for _, list in order do
+			table.sort(list)
+		end
+		chainOrder = {}
+		chainOf = {}
+		for chainId, steps in cfg.chains do
+			table.insert(chainOrder, chainId)
+			if type(steps) == "table" then
+				for _, step in steps do
+					if type(step) == "string" and chainOf[step] == nil then
+						chainOf[step] = chainId
+					end
+				end
+			end
+		end
+		table.sort(chainOrder)
+		local events = ctx.gameConfig.events
+		if type(events) == "table" then
+			for id, ev in events do
+				scheduled[id] = type(ev) == "table" and ev.schedule ~= nil
 			end
 		end
 		for _, name in SIGNAL_NAMES do
@@ -451,6 +1891,8 @@ function Server.new(): any
 
 	function part.start(_context: any)
 		initDone = true
+		lastDay = Period.day(now(), cfg.utcOffsetHours)
+		lastWeek = Period.week(now(), cfg.utcOffsetHours, cfg.weekStartsOn)
 		local enabled = enabledMap()
 		local errors = Validate.check(cfg, {
 			enabled = enabled,
@@ -498,14 +1940,33 @@ function Server.new(): any
 					end
 				end
 			end
+			if def.requires ~= nil then
+				if def.requires.rebirths ~= nil then
+					used.Rebirth = true
+				end
+				if def.requires.items ~= nil then
+					used.Inventory = true
+				end
+			end
 		end
 		for moduleName, names in SOURCE_SIGNALS do
 			if used[moduleName] and enabled[moduleName] then
-				local api = ctx.deps[OPTIONAL[moduleName]]
+				local depApi = ctx.deps[OPTIONAL[moduleName]]
 				for _, signalName in names do
-					api.signals[signalName]:Connect(function(...: any)
-						onDepSignal(moduleName, signalName, { ... })
+					local okSignal, signal = pcall(function(): any
+						return depApi.signals[signalName]
 					end)
+					if okSignal and signal ~= nil then
+						signal:Connect(function(...: any)
+							onDepSignal(moduleName, signalName, { ... })
+						end)
+					elseif table.find(pollBuiltin, VALUE_SOURCE_OF[moduleName]) == nil then
+						-- the module doesn't expose it through its api: poll its value source
+						table.insert(pollBuiltin, VALUE_SOURCE_OF[moduleName])
+						ctx.log.debug(
+							`{moduleName}.signals.{signalName} unavailable: polling '{VALUE_SOURCE_OF[moduleName]}'`
+						)
+					end
 				end
 			end
 		end
