@@ -15,9 +15,9 @@ return {
 	},
 	seat = { position = Vector3.new(20, 1, -40) },
 	truss = { position = Vector3.new(-20, 10, -40), height = 20 },
-	-- the scripted teleport cheat (Studio-only): a player who chats this teleports their own
-	-- character 40 studs forward, bypassing Movement.teleport entirely (a direct CFrame write,
-	-- simulating an exploited client) so the Studio gate can see a Strike and `movement samples`
+	-- the scripted teleport cheat (Studio-only, src/client/Main.client.luau): a player who chats this
+	-- moves their own character 40 studs forward with a CLIENT-side root CFrame write (what an
+	-- exploited client does), so the Studio gate can see a Strike and `movement samples`
 	cheatCommand = "/cheat",
 	cheatDistance = 40,
 }

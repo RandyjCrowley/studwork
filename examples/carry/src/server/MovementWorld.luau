@@ -1,9 +1,10 @@
 --!strict
 -- The Movement demo's world pieces (owner: the Movement builder): a hazard volume, a noEntry
--- volume, a tagged moving platform, a seat, a truss and the scripted teleport cheat for the
--- Studio gate (Tuning.movement, examples/carry/src/shared/Config/TuningMovement.luau).
+-- volume, a tagged moving platform, a seat and a truss (Tuning.movement,
+-- examples/carry/src/shared/Config/TuningMovement.luau). The scripted teleport cheat is client-side:
+-- src/client/Main.client.luau.
 
-local Players = game:GetService("Players")
+local CollectionService = game:GetService("CollectionService")
 local RunService = game:GetService("RunService")
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -12,15 +13,28 @@ local T = Tuning.movement
 
 local MovementWorld = {}
 
-local function part(props: { [string]: any }): Part
-	local p = Instance.new("Part")
+-- A part from a props table. Three keys are not settable properties in the engine, so they are handled here:
+-- ClassName picks the class at creation (it is read-only afterwards), Tags go through CollectionService, and
+-- Parent is set last, once the part is fully built.
+local function part(props: { [string]: any }): BasePart
+	local p: any = if props.ClassName == "TrussPart" then Instance.new("TrussPart") else Instance.new("Part")
+	assert(
+		props.ClassName == nil or p.ClassName == props.ClassName,
+		"MovementWorld.part: unsupported ClassName"
+	)
 	p.Anchored = true
 	p.TopSurface = Enum.SurfaceType.Smooth
 	p.BottomSurface = Enum.SurfaceType.Smooth
 	p.Material = Enum.Material.SmoothPlastic
 	for k, v in props do
-		(p :: any)[k] = v
+		if k ~= "ClassName" and k ~= "Tags" and k ~= "Parent" then
+			p[k] = v
+		end
 	end
+	for _, tag in props.Tags or {} do
+		CollectionService:AddTag(p, tag)
+	end
+	p.Parent = props.Parent
 	return p
 end
 
@@ -92,7 +106,7 @@ function MovementWorld.build(folder: Folder)
 	-- a truss: Movement's climb check accepts ClassName == "TrussPart" with no tag needed
 	part({
 		Name = "Truss",
-		ClassName = "TrussPart" :: any,
+		ClassName = "TrussPart",
 		Size = Vector3.new(2, T.truss.height, 2),
 		Position = T.truss.position,
 		Color = Color3.fromHex("#8B5A2B"),
@@ -109,25 +123,6 @@ function MovementWorld.build(folder: Folder)
 		Tags = { "Climbable" },
 		Parent = folder,
 	})
-
-	-- the scripted teleport cheat (Studio-only, chat-triggered): a direct CFrame write that bypasses
-	-- Movement.teleport entirely, simulating an exploited client. Watch the Strike signal and the
-	-- console command `movement samples <userId>` to see it caught.
-	if RunService:IsStudio() then
-		Players.PlayerAdded:Connect(function(player: Player)
-			player.Chatted:Connect(function(message: string)
-				if message ~= T.cheatCommand then
-					return
-				end
-				local character = player.Character
-				local root = character and character:FindFirstChild("HumanoidRootPart")
-				if root == nil then
-					return
-				end
-				(root :: any).CFrame = (root :: any).CFrame + Vector3.new(T.cheatDistance, 0, 0)
-			end)
-		end)
-	end
 end
 
 return MovementWorld
