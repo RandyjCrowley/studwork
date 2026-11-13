@@ -69,7 +69,7 @@ end
 local function text(v: any, max: number): boolean
 	return type(v) == "string" and #v > 0 and #v <= max
 end
-function Config.validate(config: any, gameConfig: any)
+function Config.validate(config: any, gameConfig: any, flagsApi: any?)
 	assert(type(config) == "table", "Companions config must be a table")
 	assert(bounded(config.nearHz, 1, 60, false), "Companions.nearHz out of range")
 	assert(bounded(config.farHz, 1, 60, false), "Companions.farHz out of range")
@@ -103,11 +103,21 @@ function Config.validate(config: any, gameConfig: any)
 	if config.flag ~= nil then
 		assert(text(config.flag, 64), "Companions.flag invalid")
 		local flags = gameConfig.flags
-		local flag = if type(flags) == "table" then flags[config.flag] else nil
-		assert(
-			type(flag) == "table" and flag.serverOnly ~= true,
-			"Companions.flag must be declared and replicated"
-		)
+		if type(flags) == "table" then
+			local flag = flags[config.flag]
+			assert(
+				type(flag) == "table" and flag.serverOnly ~= true,
+				"Companions.flag must be declared and replicated"
+			)
+		else
+			-- Server contexts expose flag state through the public API, not declaration metadata.
+			assert(
+				type(flagsApi) == "table" and type(flagsApi.isOn) == "function",
+				"Companions.flag requires the public flags API"
+			)
+			local ok, value = pcall(flagsApi.isOn, config.flag)
+			assert(ok and type(value) == "boolean", "Companions.flag must be declared")
+		end
 	end
 	for _, item in gameConfig.items or {} do
 		if item.companions ~= nil then

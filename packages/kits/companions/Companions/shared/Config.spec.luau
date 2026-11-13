@@ -27,6 +27,31 @@ describe("Companions config", function()
 		).toBe(false)
 		Config.validate(config, { flags = { companions = { default = true } } })
 	end)
+	it("validates server context flags through the public API", function()
+		local config: any = table.clone(Config.defaults)
+		config.flag = "companions"
+		local flags = {
+			isOn = function(name: string): boolean
+				assert(name == "companions", "unknown flag")
+				return false
+			end,
+		}
+		Config.validate(config, { items = {} }, flags)
+		config.flag = "missing"
+		expect(pcall(Config.validate, config, { items = {} }, flags)).toBe(false)
+		config.flag = "companions"
+		expect(pcall(Config.validate, config, { items = {} })).toBe(false)
+		-- A supplied declaration remains authoritative even when an API would accept the name.
+		expect(pcall(Config.validate, config, { flags = {} }, flags)).toBe(false)
+		expect(
+			pcall(
+				Config.validate,
+				config,
+				{ flags = { companions = { default = true, serverOnly = true } } },
+				flags
+			)
+		).toBe(false)
+	end)
 	it("validates item namespace fields", function()
 		local invalid: { any } = {
 			{ movement = "swim" },
