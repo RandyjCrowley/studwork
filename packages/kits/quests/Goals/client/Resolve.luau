@@ -18,6 +18,9 @@
 	  r:destroy()
 	  r.picks                how many times a tag's nearest instance was re-picked (specs)
 
+	A `position` target and the `fallback` are read through Resolve.toVec: array {x, y, z} or named
+	{x =, y =, z =}.
+
 	Tags: the tagged set is read with GetTagged once per tag, then kept with the Added/Removed
 	signals (a streamed-out instance leaves the set); the nearest is re-picked at most every
 	REPICK_SECONDS, or at once when the picked one left. When the target isn't present it falls
@@ -61,9 +64,25 @@ local function dist2(a: any, b: any): number
 	return dx * dx + dy * dy + dz * dz
 end
 
-local function vec(t: { number }): any
-	return Vector3.new(t[1], t[2], t[3])
+-- A position in either form the validator accepts: { x, y, z } (array) or { x = , y = , z = } (named).
+-- nil when it is neither (a bad position resolves to nothing instead of erroring).
+local function toVec(t: any): any
+	if typeof(t) == "Vector3" then
+		return t
+	end
+	if type(t) ~= "table" then
+		return nil
+	end
+	local x, y, z = t[1], t[2], t[3]
+	if x == nil and y == nil and z == nil then
+		x, y, z = t.x, t.y, t.z
+	end
+	if type(x) == "number" and type(y) == "number" and type(z) == "number" then
+		return Vector3.new(x, y, z)
+	end
+	return nil
 end
+Resolve.toVec = toVec
 
 function Resolve.new(env: any): any
 	local self = setmetatable({
@@ -179,8 +198,9 @@ function Resolve.resolve(
 	character: any
 ): (any, string?)
 	if type(target) == "table" then
-		if type(target.position) == "table" then
-			return vec(target.position), "position"
+		local fixed = toVec(target.position)
+		if fixed ~= nil then
+			return fixed, "position"
 		end
 		local pos = self:locate(target, charPos, character)
 		if pos ~= nil then
@@ -192,8 +212,9 @@ function Resolve.resolve(
 			return last, "lastKnown"
 		end
 	end
-	if type(fallback) == "table" then
-		return vec(fallback), "fallback"
+	local fb = toVec(fallback)
+	if fb ~= nil then
+		return fb, "fallback"
 	end
 	return nil, nil
 end

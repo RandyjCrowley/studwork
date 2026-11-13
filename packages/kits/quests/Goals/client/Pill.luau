@@ -11,6 +11,7 @@
 	                                      Game.nextGoal 2, Social.mailbox 3)
 	  Pill.view(wire) -> GoalView?        extra.goal (wire) -> the view (nil when absent)
 	  Pill.chevron(slot) -> string?       the glyph toward a slot, seen from topCenter
+	  Pill.maxWidth(viewportX) -> number  the width cap: 60% of the viewport, never below MIN_WIDTH (160)
 	  Pill.labelProps(text, theme?) -> props   the TextLabel's properties (specs check them)
 	  Pill.component                      the React widget (props.state = raw replicated state)
 ]]
@@ -23,6 +24,17 @@ Pill.WIDGET_ID = "Goals.goal"
 Pill.SLOT = "topCenter"
 Pill.ORDER = 4
 Pill.MAX_WIDTH_SHARE = 0.6
+-- A floor for the width cap: the camera's ViewportSize can read 0 (or a few pixels) at join, before the
+-- first layout, and a cap of 0 collapsed the pill to "Co…". 160 px holds about 14 characters at the
+-- small text size.
+Pill.MIN_WIDTH = 160
+
+-- The widest the pill may be on a viewport `viewportX` pixels wide: its share of the width, never below
+-- MIN_WIDTH (a viewport that is unknown or tiny counts as the floor, not as 0).
+function Pill.maxWidth(viewportX: number?): number
+	local x = if type(viewportX) == "number" and viewportX == viewportX then viewportX else 0
+	return math.max(Pill.MIN_WIDTH, math.floor(x * Pill.MAX_WIDTH_SHARE))
+end
 
 local CHEVRONS: { [string]: string } = {
 	left = "←",
@@ -80,9 +92,37 @@ function Pill.labelProps(text: string, theme: any?): { [string]: any }
 	return props
 end
 
-local function viewportWidth(): number
-	local camera = workspace.CurrentCamera
-	return if camera then camera.ViewportSize.X else 800
+-- The camera's viewport width, kept current: the width cap follows the camera when it resizes (a
+-- rotation, a window drag) and when it only gets its real size after the first layout.
+local function useViewportWidth(React: any): number
+	local function read(): number
+		local camera = workspace.CurrentCamera
+		return if camera then camera.ViewportSize.X else 0
+	end
+	local width, setWidth = React.useState(read())
+	React.useEffect(function()
+		local conns: { any } = {}
+		local function hook()
+			local camera = workspace.CurrentCamera
+			if camera ~= nil then
+				table.insert(
+					conns,
+					camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+						setWidth(read())
+					end)
+				)
+			end
+			setWidth(read())
+		end
+		hook()
+		table.insert(conns, workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(hook))
+		return function()
+			for _, conn in conns do
+				conn:Disconnect()
+			end
+		end
+	end, {})
+	return width
 end
 
 local function slotOf(UI: any, widgetId: string?): string?
@@ -94,12 +134,11 @@ local function slotOf(UI: any, widgetId: string?): string?
 	return if type(spec) == "table" then spec.slot else nil
 end
 
-local function PillWidget(props: any)
-	local view = Pill.view(Pill.wireFrom(props.state))
-	if view == nil or view.hidden then
-		return nil
-	end
+-- The drawn pill (a component of its own: the viewport hook runs only while a goal is shown).
+local function PillBody(props: any)
 	local React = require(ReplicatedStorage:WaitForChild("Packages"):WaitForChild("React")) :: any
+	local view = props.view
+	local viewportX = useViewportWidth(React)
 	local UI = require(ReplicatedStorage:WaitForChild("UI")) :: any
 	local e = React.createElement
 	local text = UI.text(view.text, view.args)
@@ -127,9 +166,19 @@ local function PillWidget(props: any)
 			PaddingRight = UDim.new(0, 12),
 		}),
 		Limit = e("UISizeConstraint", {
-			MaxSize = Vector2.new(math.floor(viewportWidth() * Pill.MAX_WIDTH_SHARE), math.huge),
+			MinSize = Vector2.new(Pill.MIN_WIDTH, 0),
+			MaxSize = Vector2.new(Pill.maxWidth(viewportX), math.huge),
 		}),
 	})
+end
+
+local function PillWidget(props: any)
+	local view = Pill.view(Pill.wireFrom(props.state))
+	if view == nil or view.hidden then
+		return nil -- nothing is required or drawn without a visible goal
+	end
+	local React = require(ReplicatedStorage:WaitForChild("Packages"):WaitForChild("React")) :: any
+	return React.createElement(PillBody, { view = view, layoutOrder = props.layoutOrder })
 end
 
 Pill.component = PillWidget

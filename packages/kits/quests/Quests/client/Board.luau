@@ -220,7 +220,9 @@ function Board.Screen(props: any): any
 			open = true,
 			title = UI.text("Quests.title"),
 			onClose = props.onClose,
-			size = UDim2.fromScale(0.85, 0),
+			-- no `size`: UI.Modal then sizes the panel to its content (0.6 of the screen wide, min 320 px)
+			-- and scrolls it inside the screen; a given size turns AutomaticSize off and a 0 height
+			-- hung the panel off-screen
 		}, children),
 	})
 end

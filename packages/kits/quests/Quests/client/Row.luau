@@ -49,7 +49,7 @@ local function label(props: { [string]: any }): any
 		FontFace = Theme.font(props.font or "body"),
 		TextSize = props.textSize or Theme.text.small,
 		TextColor3 = Theme.color(props.color or "text"),
-		TextWrapped = true,
+		TextWrapped = props.wrapped ~= false,
 		TextXAlignment = props.align or Enum.TextXAlignment.Left,
 		Text = props.text,
 		LayoutOrder = props.layoutOrder,
@@ -111,8 +111,9 @@ local function Objective(props: any): any
 	return transparentFrame({ layoutOrder = props.layoutOrder }, {
 		Layout = e("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }),
 		Head = transparentFrame({ layoutOrder = 1 }, {
-			Name = label({ text = name, color = MUTED, size = UDim2.new(0.7, 0, 0, 0) }),
+			Name = label({ text = name, color = MUTED, size = UDim2.new(0.7, 0, 0, 0), layoutOrder = 1 }),
 			Value = label({
+				layoutOrder = 2,
 				text = progress,
 				align = Enum.TextXAlignment.Right,
 				size = UDim2.new(0.3, 0, 0, 0),
@@ -147,6 +148,7 @@ local function Chip(props: any): any
 			font = "bold",
 			automaticSize = Enum.AutomaticSize.XY,
 			size = UDim2.new(),
+			wrapped = false, -- an auto-sized chip never wraps: it grows to its text (the Rewards row wraps chips)
 			layoutOrder = 1,
 		}),
 	}

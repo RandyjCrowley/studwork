@@ -145,10 +145,72 @@ describe("Quests client api", function()
 		expect(#api.active()).toBe(5)
 	end)
 
+	it(
+		"onClaimed fires for a one-time quest that leaves the board when claimed (the toast's source)",
+		function()
+			local api = boot()
+			local claimed, completed = {}, {}
+			api.onClaimed(function(id)
+				table.insert(claimed, id)
+			end)
+			api.onCompleted(function(id)
+				table.insert(completed, id)
+			end)
+			local b = newBoard()
+			b.list[2].s = 1 -- "once" completes
+			fs:board(b)
+			fs:check()
+			expect(completed).toEqual({ "once" })
+			expect(claimed).toEqual({})
+			local b2 = newBoard()
+			b2.list = { { q = "s1", s = 0 } } -- claimed: the ledger holds it, the board no longer lists it
+			fs:board(b2)
+			fs:check()
+			expect(claimed).toEqual({ "once" })
+			fs:check() -- an unchanged state fires nothing more
+			expect(claimed).toEqual({ "once" })
+		end
+	)
+
 	it("boots with no config at all", function()
 		fs = Kit.new({ board = { list = {}, waiting = {}, pins = {} } })
 		fs:start()
 		local api = StudWork.use(F.Quests)
 		expect(api.active()).toEqual({})
+	end)
+end)
+
+describe("Quests client: vanishedClaims (a claim the board no longer lists)", function()
+	local Quests =
+		require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("Quests"):WaitForChild("client"))
+	local function entry(id, status, waiting, periodId)
+		return { id = id, status = status, claims = 0, waiting = waiting == true, periodId = periodId }
+	end
+
+	it("a complete quest gone from the snapshot was claimed", function()
+		local prev = { a = entry("a", "complete"), b = entry("b", "active") }
+		expect(Quests.vanishedClaims(prev, { b = entry("b", "active") })).toEqual({ "a" })
+	end)
+
+	it("nothing before the first state, for an active quest that left, or for a still-listed one", function()
+		expect(Quests.vanishedClaims(nil, { a = entry("a", "complete") })).toEqual({})
+		expect(Quests.vanishedClaims({ a = entry("a", "active") }, {})).toEqual({})
+		expect(Quests.vanishedClaims({ a = entry("a", "complete") }, { a = entry("a", "claimed") })).toEqual({})
+	end)
+
+	it("a reset or an ended window (the id turns up waiting) is not a claim", function()
+		local prev = { a = entry("a", "complete") }
+		local snap = { ["a@w5"] = entry("a", "complete", true, 5) }
+		expect(Quests.vanishedClaims(prev, snap)).toEqual({})
+	end)
+
+	it("a waiting entry that leaves is not counted here (State.transitions handles it)", function()
+		local prev = { ["a@w5"] = entry("a", "complete", true, 5) }
+		expect(Quests.vanishedClaims(prev, {})).toEqual({})
+	end)
+
+	it("sorted and once per id", function()
+		local prev = { z = entry("z", "complete"), a = entry("a", "complete") }
+		expect(Quests.vanishedClaims(prev, {})).toEqual({ "a", "z" })
 	end)
 end)

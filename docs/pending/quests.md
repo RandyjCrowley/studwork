@@ -678,3 +678,34 @@ and `tests/QuestsSources.spec.luau`, plus the framework and Leaderboards files l
   once, nothing for the first state or for a reset moving a quest to waiting.
 - **`tests/FakeState.luau` removed:** nothing used it (Quests specs use `QuestsClientKit`, Goals `GoalsClientEnv`);
   it could not load under Lune (Charm). Stale mentions of it in earlier notes above are history.
+
+### ui2
+
+Client UI fixes from the Studio run (files: `Quests/client/{init,Board,Row}.luau`, `Goals/client/{Pill,Resolve}.luau`,
+specs in `tests/QuestsClient*`, `tests/QuestsUiFit.spec.luau`, `Goals/client/Resolve.spec.luau`).
+
+- **Board size:** `UI.Modal` now gets no `size`. A given size turns its AutomaticSize off, and `fromScale(0.85, 0)` left
+  a 0-high body that hung the panel off-screen. Modal's own default (0.6 of the screen wide, 320-640 px, content
+  height, scrolling inside the screen) fits desktop and 667x375. `QuestsClientViews.spec` pins "no `size`" in place of
+  the old check for `UDim2.fromScale(0.85, 0)`.
+- **Claim toast:** a chain or one-time quest that is claimed leaves the board (the ledger holds it), so
+  `State.transitions` never saw it turn `claimed` and no "Reward claimed" toast (nor `onClaimed`) fired.
+  `Quests.vanishedClaims` (client/init.luau) adds those: a complete quest gone from the snapshot, with no waiting entry
+  of the same id (a reset or ended window is not a claim). `State.luau` is untouched. Specs: `QuestsClientApi.spec`.
+- **Objective line / chip:** the name and value labels had no layout order (`0/1Visit the tower`); they have 1 and 2
+  now. `Row.label` takes `wrapped = false`; the auto-sized reward chip uses it, so it grows to its text instead of
+  wrapping (`sta/r`).
+- **Goals pill:** the width cap was 60% of `ViewportSize.X` read once at render, and the camera reads ~0 at join, so
+  the pill collapsed to "Co…". `Pill.maxWidth(viewportX)` is 60% of the viewport with a floor of `Pill.MIN_WIDTH`
+  (160 px); the component follows `ViewportSize` changes and has a `MinSize` of the floor. It stays inactive and
+  not selectable.
+- **Goal positions:** `Resolve.toVec` reads `{ x, y, z }` (array) and `{ x =, y =, z = }` (named), for the target's
+  `position` and for the goal's `fallback`. A malformed position resolves to nothing.
+- **667x375:** `tests/QuestsUiFit.spec.luau` runs the `tools/lune/uifit` Checker over the kit's client sources at the four
+  standard viewports (desktop, 667x375, 926x428, 1024x768) and pins the board modal, objective, chip, pill and tracker
+  rules above. The toasts are `UI.ToastHost` (checked with packages/ui). Real-engine geometry stays a Studio check.
+- **ContentId `rbxassetid://203785492` ("Asset type does not match requested type", x6 at join):** `git grep` finds
+  it nowhere in the repo (kit, packages/ui, demo), so it is an engine / Studio default asset (Studio's default
+  sounds or a Studio-side asset), not something this kit sets. Known-issues text: "At join Studio logs
+  `ContentId: rbxassetid://203785492 failed due to: Asset type does not match requested type` six times; the id is not
+  set by StudWork or the quests kit and is harmless."

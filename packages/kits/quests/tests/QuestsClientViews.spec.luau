@@ -131,9 +131,16 @@ describe("Quests views: theme and mobile", function()
 		expect(string.find(code.Row, "if reducedMotion() then", 1, true) ~= nil).toBe(true)
 	end)
 
-	it("the modal fits the short side: the width is a fraction of the screen", function()
+	it("the modal sizes itself: UI.Modal gets no `size` (a given size turns AutomaticSize off)", function()
+		-- replaces the v1.8 check for `UDim2.fromScale(0.85, 0)`: that size made the panel's body
+		-- height 0 and hung it off-screen in Studio. UI.Modal's own default is 0.6 of the screen
+		-- wide (320-640 px) and auto height, scrolling inside the screen (ModalFit).
 		expect(string.find(code.Board, "UI.Modal", 1, true) ~= nil).toBe(true)
-		expect(string.find(code.Board, "UDim2.fromScale(0.85, 0)", 1, true) ~= nil).toBe(true)
+		local i = string.find(code.Board, "e(UI.Modal, {", 1, true)
+		expect(i ~= nil).toBe(true)
+		local block = string.sub(code.Board, i, string.find(code.Board, "}, children)", i, true))
+		expect(string.find(block, "size%s*=") == nil).toBe(true)
+		expect(string.find(code.Board, "fromScale(0.85", 1, true) == nil).toBe(true)
 	end)
 end)
 

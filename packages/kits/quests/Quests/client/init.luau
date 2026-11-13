@@ -172,6 +172,41 @@ local function toast(key: string, id: string)
 	end
 end
 
+-- Claims the board no longer lists: a chain or one-time quest that is claimed leaves the board (the
+-- ledger holds it; the next step takes its place), so State.transitions never sees status "claimed"
+-- for it. A quest that was complete and is gone from the snapshot, without a waiting entry of the
+-- same id taking its place (a reset or an ended window moves it to waiting: that is not a claim),
+-- was claimed.
+local function vanishedClaims(prev: any, snap: any): { string }
+	local out: { string } = {}
+	if prev == nil then
+		return out
+	end
+	local waitingIds: { [string]: boolean } = {}
+	for _, now in snap do
+		if now.waiting then
+			waitingIds[now.id] = true
+		end
+	end
+	local seen: { [string]: boolean } = {}
+	for key, before in prev do
+		if
+			before.status == "complete"
+			and not before.waiting
+			and snap[key] == nil
+			and not waitingIds[before.id]
+		then
+			if not seen[before.id] then
+				seen[before.id] = true
+				table.insert(out, before.id)
+			end
+		end
+	end
+	table.sort(out)
+	return out
+end
+Quests.vanishedClaims = vanishedClaims
+
 -- One watcher over the replicated state: the transitions between two board snapshots.
 local function onState()
 	local state = rawState()
@@ -181,6 +216,12 @@ local function onState()
 	end
 	local snap = State.snapshot(State.views(state, cfg()))
 	local completed, claimed = State.transitions(previous, snap)
+	for _, id in vanishedClaims(previous, snap) do
+		if table.find(claimed, id) == nil then
+			table.insert(claimed, id)
+		end
+	end
+	table.sort(claimed)
 	previous = snap
 	for _, id in completed do
 		toast("Quests.toast.completed", id)
