@@ -39,6 +39,49 @@ changes.** The only test seam is kit-owned (see "The World seam").
 
 ---
 
+## Quickstart: getting a carriable into your game
+
+(Added after dogfood found this missing — see `docs/pending/carry.md` "Dogfood fixes".)
+
+1. **List the modules.** `tools/new-project`/`tools/new-game` don't know about this kit yet (it
+   shipped after them this round — see `docs/pending/carry.md` for the `--modules` line to add
+   later). Until then, add both names by hand to your game's `GameConfig.modules` list (alongside
+   whatever kits you already use), and to your boot spec's `EXPECTED` module list if you have one
+   (`tests/Boot.spec.luau` or similar — both `"Carry"` and `"Movement"` need to appear, since
+   they're two separate modules, not one "Carry kit" entry). Neither module needs a `dependsOn`
+   entry from your own game module unless your game code calls their APIs directly.
+2. **Define a carriable.** Pick a CollectionService tag name (e.g. `"Couch"`) and add it to
+   `config.Carry.carriables` in your `Balance.luau`:
+   ```lua
+   Carry = {
+   	carriables = {
+   		Couch = { massClass = "heavy", carriers = { min = 2, max = 2 },
+   			gripPoints = { { -1.5, 1, 0 }, { 1.5, 1, 0 } } },
+   	},
+   },
+   ```
+   Then put a `CollectionService:AddTag(part, "Couch")` on the Model/BasePart you want players to
+   carry (in your world-build script, or directly in Studio with the Tag Editor plugin). The tag
+   name and the `carriables` key **must match exactly** — there's no registration call beyond
+   listing it in config; Carry discovers tagged instances through `onTagAdded`.
+3. **Tag a delivery zone.** Tag any part `"CarryDelivery"` (the `deliveryTag` default — override
+   it in config if you want a different name). No other wiring needed; Carry tests every
+   `carried` object against every tagged zone each logic tick (see "Delivery").
+4. **Wire a timed run (Movement).** `Movement.startRun(player, runId)` when the attempt begins
+   (e.g. when a carrier first picks up the couch), `Movement.endRun(player, runId)` when it ends
+   (e.g. on `Delivered`), and check the returned `eligible` boolean before counting the run.
+   **Important: at the shipped defaults every check's `response` is `"log"`, which means
+   `endRun.eligible` is always `true`** — Movement only starts affecting anything once you set
+   `config.Movement.responses` for the checks you want enforced (e.g.
+   `responses = { teleport = "disqualifyRun", speed = "disqualifyRun" }`). See "Response policy"
+   below for exactly what each response level does.
+5. **Testing your own wiring.** The kit's own `FakeWorld` (`packages/kits/carry/tests/`) isn't
+   Rojo-mapped and isn't a public API — don't require it from game code. To spec your own
+   delivery/run logic under Lune, implement the small amount of the `World` type (see "The World
+   seam") your test actually exercises and install it with `Carry.useWorld(yourFake)` /
+   `Movement.useWorld(yourFake)` inside a `StudWork.test.harness` spec; both modules idle safely
+   with no adapter installed otherwise (default boot under the harness, no error).
+
 ## The World seam (both modules; a deliberate, kit-owned test seam)
 
 Every check needs world facts: characters, positions over time, ping, casts, tags, seat welds. The

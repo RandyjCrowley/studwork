@@ -17,6 +17,17 @@ A builder with nothing to add under a heading leaves its subsection empty (don't
 
 ---
 
+## Dogfood fixes (orchestrator, docs-only, not pending — `carry.md` is the kit's own doc)
+
+Dogfood iteration 1 found `docs/framework/kits/carry.md` had no practical walk-through for
+wiring a carriable, a delivery zone, or a timed Movement run, and that the `decisions.md`
+snippet above still described the pre-H7-fix "CanCollide returns after a short grace" drop
+behavior instead of the current collision-group default. Both fixed directly in `carry.md` (new
+"Quickstart" section after the doc-URL list) and in this file's `decisions.md` snippet above.
+Neither needed a pending entry since `carry.md` isn't off-limits.
+
+---
+
 ## Edits made on the branch (not pending): tool output and non-off-limits specs
 
 - **`tools/sync-projects` output** (`templates/**/default.project.json`, `examples/sandbox/*.project.json`,
@@ -91,8 +102,10 @@ A builder with nothing to add under a heading leaves its subsection empty (don't
 - The server computes a clamped target from the carriers' validated positions at 10 Hz.
 - It writes the object's CFrame (`PivotTo` for models) at `motionHz` (default 30) from
   `ctx.lifecycle.onTick`, which runs on Heartbeat, interpolating between the last two targets.
-- On a drop the object is unanchored, then `SetNetworkOwner(nil)`. `CanCollide` returns after a short
-  grace. Once settled, the object is re-anchored.
+- On a drop the object is unanchored, then `SetNetworkOwner(nil)`. `CanCollide` stays `true` the
+  whole time (never disabled by default) — fling protection comes from a collision group
+  (`"CarryDropped"`, excludes characters only) assigned immediately, not a no-collide window.
+  Once settled, the object is re-anchored.
 - `AlignPosition`/`AlignOrientation` are not used.
 
 **Why:**
