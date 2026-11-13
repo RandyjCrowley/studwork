@@ -78,7 +78,7 @@ return StudWork.defineModule({
 				speedStuds = "number(0..)",
 				seconds = "number(0..)",
 			},
-			dropNoCollideSeconds = "number(0..)",
+			dropNoCollideSeconds = "number(0..)?", -- opt-in escape hatch only; nil (the default) = collision group only
 			collisionGroup = "string?",
 			wobble = {
 				enabled = "boolean",
@@ -134,7 +134,6 @@ return StudWork.defineModule({
 			killMarginStuds = 50,
 			killHitchSeconds = 0.5,
 			settle = { speedStuds = 0.5, seconds = 1 },
-			dropNoCollideSeconds = 0.5,
 			wobble = { enabled = true, maxDegrees = 9, hz = 2.2, damping = 0.6 },
 			bindings = {
 				interact = { keys = { "E" }, gamepad = { "ButtonX" } },
