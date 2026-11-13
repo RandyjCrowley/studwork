@@ -81,7 +81,7 @@ function CarryVariant.plan(name: string)
 	local groups = if mode == "all" then 12 elseif mode == "carry80" then 20 else 0
 	local nPlayers = if mode == "carry80" then 80 else 50
 
-	-- CARRY_BENCH_KNOBS="everySamples=3,skipStuds=8,sampleHz=5,motionHz=20": the documented cadence knobs (carry.md "Budget"),
+	-- CARRY_BENCH_KNOBS="everySamples=3,skipStuds=8,sampleHz=5,staggerBuckets=1,motionHz=20": the documented cadence knobs (carry.md "Budget"),
 	-- applied on top of the shipped defaults for an optimisation pass. Unset = the shipped defaults.
 	local knobs: { [string]: number } = {}
 	for pair in string.gmatch(process.env.CARRY_BENCH_KNOBS or "", "[^,]+") do
@@ -98,6 +98,7 @@ function CarryVariant.plan(name: string)
 			config.Movement = {
 				volumes = { BenchHazard = "hazard", BenchCheck = "checkpoint", BenchNoEntry = "noEntry" },
 				sampleHz = knobs.sampleHz,
+				staggerBuckets = knobs.staggerBuckets,
 				wallSweep = if knobs.everySamples then { everySamples = knobs.everySamples } else nil,
 				groundCast = if knobs.skipStuds then { skipStuds = knobs.skipStuds } else nil,
 			}
