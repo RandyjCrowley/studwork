@@ -478,38 +478,60 @@ Rules per action:
   the same call or event, without waiting for a tick.
 - **`tiltDegrees` / `stretchStuds`:** compared against step 3's `tilt`/`stretch`, after scaling by
   `fragility` (a threshold of `rule / fragility`; fragility 0 means never).
-- **`hardLandingSpeed`** (and **`hardLandingMarginStuds`**): for a `carried` object, Carry decides a hard
-  landing once per descent, after the descent has really ended (`Carry/server/Landing.luau`, all on the
-  server-observed clamped pivot and accepted carrier positions, never on client-reported state):
-  - **A descent** opens on the first logic tick that goes lower than the last pose seen, at that pose's height
-    (the highest point since the object last landed). It ends when the object rises again by more than 0.5
-    studs (a jump), or goes no lower for 0.2 s while every carrier has ground under its feet, or for 1 s
-    otherwise. 1 s outlasts a 0.5 s client freeze plus a 0.45 s server hitch, so a freeze or stall in mid-air
-    never ends or restarts a fall.
+- **`hardLandingSpeed`** (and **`hardLandingMarginStuds`**): for a `carried` object, Carry decides each fall
+  at its touchdown (`Carry/server/Landing.luau`, all on the server-observed pivot and accepted carrier
+  positions, never on client-reported state):
+  - **Top:** the last height the carriers stood at, or the apex after a rise (a jump). A lower tick with every
+    carrier on the ground and none in the air (walking down stairs or a ramp) moves it down there, and so do
+    two level moves in a row (walking on the flat), so a walk down followed by a ledge or a jump is measured
+    from the last height the carriers stood at.
+  - **A fall** opens on the first logic tick lower than the top. Its **touchdown** is the first lower tick on
+    which every carrier is on the ground (a ray down from its accepted root, colliding parts in its collision
+    group only, finds ground within its HipHeight + half its root + 1.5 studs), once the fall has seen a
+    carrier in the air (no ground within HipHeight + half its root + 4 studs), or once one observed step went
+    down by at least the minimum fall (a freeze or hitch hid the whole fall). The fall is decided there and the
+    next one starts at the touchdown height. That height is the ground under the carriers: their own height
+    (the unclamped blend target, so the object trailing them under `clamp.maxFallSpeed` never shortens a fall)
+    minus how far above standing height the ray still found them.
+  - **A fall with no touchdown seen** (the ray never finds ground under a carrier, or a jump straight off the
+    landing) ends on a rise of 0.5 studs, or after going no lower for 1 s. While the last ray said a carrier
+    was in the air, a fall that doesn't qualify yet stays open up to 3 s instead, so a connection freeze or a
+    server hitch in mid-air (a lag switch) never splits a fall. It is decided on its lowest point.
   - **It drops the object iff** all of:
-    - **height:** start height − lowest height ≥ the minimum fall, the higher of
-      `hardLandingSpeed² / (2 × Gravity)` (7.7 studs at 55: the height a free fall needs to land that fast)
-      and the current carriers' highest jump apex `jumpVelocity² / (2 × Gravity)` plus
-      `hardLandingMarginStuds` (4). That is 10.4 studs for `JumpPower` 50, 11.2 for the default
-      `JumpHeight` 7.2 and 13.2 for `JumpPower` 60, so no jump the carriers can make, landing up to 4 studs
-      lower, ever counts, and a 15-stud fall still does at `JumpPower` 60. `jumpVelocity` is `JumpPower`
-      with `UseJumpPower`, else `√(2 × Gravity × JumpHeight)` (`shared/Jump.luau`, used by the live adapter
-      and the Lune fake alike);
-    - **a fall, not walking down:** on some lower tick a carrier was in the air (a ray down from its accepted
-      root, colliding parts in its collision group only, found no ground within its HipHeight + half its root
-      + 4 studs), or a single observed step went down by at least the minimum fall (a freeze or hitch hid the
-      whole fall). Stairs, ramps and lifts keep ground under the feet;
-    - **fast:** the descent's fastest observed step was at least 20 studs/s, each step timed from the previous
+    - **height:** the fall height ≥ the minimum fall, the higher of `hardLandingSpeed² / (2 × Gravity)`
+      (7.7 studs at 55: the height a free fall needs to land that fast) and the current carriers' highest jump
+      apex `jumpVelocity² / (2 × Gravity)` plus `hardLandingMarginStuds` (4). That is 10.4 studs for
+      `JumpPower` 50, 11.2 for the default `JumpHeight` 7.2 and 13.2 for `JumpPower` 60, and a 15-stud fall
+      still counts at `JumpPower` 60. `jumpVelocity` is `JumpPower` with `UseJumpPower`, else
+      `√(2 × Gravity × JumpHeight)` (`shared/Jump.luau`, used by the live adapter and the Lune fake alike).
+      The **fall height** is top − touchdown, but at most the carriers' own rise (top − the last height they
+      stood at) plus the **highest ledge** under the first carrier's path since then: rays straight down every
+      0.5 studs along the path (at most 16 per tick) find the ground profile, and a ledge is a run of drops
+      each steeper than 2 in 1 (63°). A stair riser is a ledge of its own height; a cliff, a hole or a steep
+      hillside is one ledge. So a jump while walking down stairs or a ramp (which falls far below its apex),
+      or walking down terraces of short ledges, never counts, and no jump the carriers can make, over a ledge
+      of up to `hardLandingMarginStuds`, ever counts;
+    - **a fall, not walking down:** a carrier was seen in the air on a lower tick, or one observed step went
+      down by at least the minimum fall. Stairs, ramps and lifts keep ground under the feet;
+    - **fast:** the fall's fastest observed step was at least 20 studs/s, each step timed from the previous
       pose change, so a freeze then a catch-up reads as the average speed over the freeze, never as one huge
       tick (climbing down a ladder is in the air too, but slower);
-    - **not a lift:** the part under the first carrier didn't itself move down during the descent (it is
+    - **not a lift:** the part under the first carrier didn't itself move down during the fall (it is
       followed from probe to probe and re-read at the decision).
+  - **Before anything else ends the carry** (a delivery, `drop`, a hand-off or throw, any release from
+    `carried`), an open fall that already qualifies drops the object as `hardLanding` first. While a carrier
+    is still in the air, the open fall is measured down to the ground under it (where it is about to land),
+    so a fall straight into a delivery zone, or a manual drop sent just before or after the landing, is a
+    hard landing, never a delivery or a `manual` drop. A hand-off or throw refused this way answers
+    `"notSoleHolder"` (the giver no longer holds the object).
   - **Why not a measured impact speed:** the logic tick averages 0.1 s, and only the last 0.1 s of a 15-stud
     fall is faster than 55 studs/s, so a speed test fires or not depending on where the landing falls inside
     the tick, and a freeze can hide that part entirely. Heights don't have that problem: a late position is
-    still a position the object really had. `hardLandingSpeed` keeps its meaning through the free-fall
-    relation (the floor above). With the defaults the decision comes 0.2 s after a landing on the ground.
-  - **Cost:** nothing while carrying level; one ray per carrier on a tick that goes lower (none on the flat).
+    still a position the carriers really had. `hardLandingSpeed` keeps its meaning through the free-fall
+    relation (the floor above).
+  - **Cost:** nothing while carrying level; on a tick that goes lower, one ray per carrier plus the first
+    carrier's ground profile (about two rays per stud it moved sideways, at most 16; walking down a 20-stud
+    staircase costs about 70 rays in all).
   - Thrown objects can't hard-land: they either get caught or drop as `missedThrow`.
 - **`carrierDied`:** `onCharacter("died")` for any holder.
 - **`carrierLeft`:** the leaving carrier's slot frees, and `belowMin` decides what happens to the

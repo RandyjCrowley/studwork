@@ -167,7 +167,7 @@ describe("Landing.step (pure): when a descent ends", function()
 		return onGround()
 	end
 
-	it("decides once, GROUND_SETTLE after landing on the ground", function()
+	it("decides once, at the touchdown", function()
 		local out = feed(fallTicks(), probe)
 		expect(#out).toBe(1)
 		expect(string.split(out[1], ":")[2]).toBe("20")
@@ -182,9 +182,9 @@ describe("Landing.step (pure): when a descent ends", function()
 		end
 	end)
 
-	it("a rise ends the descent at once (a jump right after landing)", function()
+	it("touchdown decides at once (before a jump straight off the landing)", function()
 		local ticks = { { 0, 20 }, { 0.1, 15 }, { 0.2, 5 }, { 0.3, 0 }, { 0.4, 2 } }
-		expect(feed(ticks, probe)).toEqual({ "5:20" })
+		expect(feed(ticks, probe)).toEqual({ "4:20" })
 	end)
 
 	it("with no carrier ever in the air, only one huge fast step (a hidden fall) makes it a fall", function()
