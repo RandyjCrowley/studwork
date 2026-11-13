@@ -49,6 +49,8 @@ function K.harness(opts)
 		flags = o.flags,
 		analytics = o.analytics,
 		compliance = o.compliance,
+		services = o.services,
+		env = o.env,
 	})
 end
 

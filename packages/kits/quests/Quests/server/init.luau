@@ -71,6 +71,15 @@ local SOURCE_SIGNALS: { [string]: { string } } = {
 	Leaderboards = { "BoardRefreshed" },
 }
 
+-- the value source each module's signals re-read (polled instead when a signal can't be reached)
+local VALUE_SOURCE_OF: { [string]: string } = {
+	Economy = "currency",
+	Inventory = "itemOwned",
+	Rebirth = "rebirths",
+	Streak = "streakDay",
+	Leaderboards = "leaderboardRank",
+}
+
 local SIGNAL_NAMES = { "Progressed", "Completed", "Claimed", "Rotated" }
 local REWARD_PREFIX = "Quests:"
 local SLOT_KEY = Model.SLOT_KEY
@@ -129,6 +138,7 @@ function Server.new(): any
 	local lastWeek: number? = nil
 	local nextPoll = 0
 	local primaryCurrency: string? = nil
+	local pollBuiltin: { string } = {} -- value sources whose module signal isn't reachable
 
 	--------------------------------------------------------------------------
 	-- Helpers
@@ -1011,6 +1021,11 @@ function Server.new(): any
 						readValues(player, name)
 					end
 				end
+				for _, name in pollBuiltin do
+					if m.srcIndex[name] ~= nil then
+						readValues(player, name)
+					end
+				end
 			end
 			if m.anyDirty and t - m.lastSend >= cfg.replicateSeconds then
 				sendProg(player)
@@ -1850,9 +1865,20 @@ function Server.new(): any
 			if used[moduleName] and enabled[moduleName] then
 				local depApi = ctx.deps[OPTIONAL[moduleName]]
 				for _, signalName in names do
-					depApi.signals[signalName]:Connect(function(...: any)
-						onDepSignal(moduleName, signalName, { ... })
+					local okSignal, signal = pcall(function(): any
+						return depApi.signals[signalName]
 					end)
+					if okSignal and signal ~= nil then
+						signal:Connect(function(...: any)
+							onDepSignal(moduleName, signalName, { ... })
+						end)
+					elseif table.find(pollBuiltin, VALUE_SOURCE_OF[moduleName]) == nil then
+						-- the module doesn't expose it through its api: poll its value source
+						table.insert(pollBuiltin, VALUE_SOURCE_OF[moduleName])
+						ctx.log.debug(
+							`{moduleName}.signals.{signalName} unavailable: polling '{VALUE_SOURCE_OF[moduleName]}'`
+						)
+					end
 				end
 			end
 		end
