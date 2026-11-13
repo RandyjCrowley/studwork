@@ -479,3 +479,58 @@ Notes for the builders (shapes in place; replace the hook bodies, keep the wirin
   (Studio, live); in Lune specs and the sim the game module logs one info line instead, so the sim
   boot has no warning. Its client sends `ackGoal("openBoard")` when the `Quests` screen opens while
   that is the current goal (`UI.screens:subscribe`).
+
+### C Goals
+
+Applied on `feature/v1.8-quests-goals`: only the C row (`Goals/server/**`, `Goals/client/**`,
+`tests/Goals*.spec.luau`, `examples/quests-demo/src/server/FirstMinutes.spec.luau`) plus two new
+helper files of my own, `tests/GoalsHelpers.luau` and `tests/GoalsClientEnv.luau`. No shared or
+framework file touched.
+
+For the orchestrator:
+
+- **Pill order:** `"Goals.goal"` is `topCenter` **order 4** (`Economy.currency` 1, `Game.nextGoal` 2,
+  `Social.mailbox` 3; no other widget uses `topCenter`). The kit page, Goals "Client part", says
+  "order 3": change it to 4. `Pointer.spec.luau` checks the order against the three others.
+- **`tests/FakeState.luau` (A) doesn't run under Lune:** its top-level Charm `require` fails (the
+  Wally Charm package has no `init.luau` where the testkit maps it), and `Runtime.defaultLoadClient`
+  binds the generated Blink `Net`, which needs `RunService`. The Goals client specs and the gate sim
+  use `tests/GoalsClientEnv.luau` instead (plain-table state, client parts loaded without `Net`,
+  fake UI kit, camera, GuiService, CollectionService). D or A may want the same two fixes in
+  FakeState.
+- **`FirstMinutes.spec.luau` has a TEMPORARY guard** (7 lines, marked): while Quests is the
+  foundation stub (every claim `"not_loaded"`), the first-session `it` returns early. With the
+  Quests server merged it never triggers (an unknown id answers `"unknown_quest"`); remove it at the
+  round merge. Verified on a scratch merge of goals + quests + ui (`028302d` + `3cf5885` +
+  `d036988`): `tools/test packages/kits/quests examples/quests-demo` 27 files, 259 tests, 0 failed;
+  the first-session sim runs in full (every step once, chain handed to `game.next.dailies`, no
+  warning, no error).
+
+Behaviour the page leaves open (decided in code; add to decisions if wanted):
+
+- `complete` for a player who has **finished** the chain returns `(false, "done")` (no funnel steps
+  for veterans or after a chain change).
+- An empty chain or a flag that is off **writes nothing** (`v` stays 0), so the returning-player
+  rule still applies when a game adds a chain later. A flag turned on later runs the load step then.
+- A save whose every chain goal is already done (the chain shrank) becomes `fin = true` in the load
+  tx and fires `ChainDone` once, with no funnel steps.
+- `setNext` answers are copied wire-safe: `text` 1..200 characters, `args` values string / number /
+  boolean only, `target` one of the four forms, `widget` a string; anything else is dropped (an
+  invalid answer counts as nil). The provider runs on load (past the chain), at the hand-over, when
+  `setNext` is called again, and for players marked dirty by a relevant signal; never on a timer
+  alone.
+- The edge arrow is an `ImageLabel` with no image (the `theme` lint refuses asset ids in client
+  code): a `goalPointer`-coloured circle with a rotated square tip, outline from the theme.
+
+Suggested known issue (`docs/known-issues.md`):
+
+### O20. The next-goal provider re-runs only on a relevant signal
+
+Past the chain, `Goals.setNext`'s provider runs on load, at the hand-over and when one of the
+signals Goals listens to fires (Quests, Economy, Inventory, Rebirth, Streak, registered sources),
+at most once per `nextSeconds`. An answer that depends on something else (time of day, a game
+value with no signal) updates on the next such signal. Register a source with a `changed` signal
+for it, or call `Goals.setNext` again to refresh everyone.
+
+Not covered offline: the pill's React render (known issue U5), the beam and edge arrow on a device,
+`topCenter` at 667x375 next to the currency counter (Studio block).
