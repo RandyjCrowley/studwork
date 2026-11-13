@@ -150,6 +150,32 @@ describe("H2: bounded audit reads", function()
 		expect(c.n).toBe(3)
 		expect(#rows3).toBe(2)
 	end)
+
+	it("the Audit tab reads once per request even with no per-staff read throttle", function()
+		local admin = H.fakeAdmin({ ranks = { [10] = 200 }, perms = { [10] = { ["audit.read"] = true } } })
+		local store = StudWork.test.memoryStore()
+		local config = {
+			audit = { chunkSize = 2, chunksPerRead = 2, readSecondsPerStaff = 0 },
+			panel = { auditPageSize = 3 },
+		}
+		local a = H.boot({ store = store, jobId = "server-a", config = config })
+		local b = H.boot({ store = store, jobId = "server-b", config = config, admin = admin })
+		link(b, a)
+		for i = 1, 12 do
+			a.h.clock += 1
+			a.m.record({ action = "custom", note = "game.note" .. i }, { by = "server" })
+		end
+		a.h:tick(16)
+		b.h.clock = a.h.clock
+		local staff = b.add(10)
+		local tab = admin.registered.tabs.audit
+		local c = counter(b)
+		-- page 3 wants 9 rows: chunk pages 1 and 2 (8 entries) would need a third; only one store
+		-- page is read per request (the directory + 2 chunks), the rest waits for the next request
+		local rows3 = tab.fetch(staff, 3).rows
+		expect(c.n).toBe(3)
+		expect(#rows3).toBe(0)
+	end)
 end)
 
 describe("retention", function()
@@ -177,6 +203,37 @@ describe("retention", function()
 		expect(s[`Moderation/a/{day}/d`]).toBe(nil)
 		expect(s[`Moderation/a/{day}/server-a/1`]).toBe(nil)
 		expect(s["Moderation/a/s"].day).toBe(day + 8 - 2 - 1)
+	end)
+
+	it("a/u/<userId> drops entries older than retentionDays on every write", function()
+		local env = H.boot({ config = { audit = { retentionDays = 30 } } })
+		env.m.record({ action = "custom", target = 4, note = "game.old" }, { by = "server" })
+		env.h:tick(16)
+		expect(#env.shared()["Moderation/a/u/4"]).toBe(1)
+		env.h.clock += 31 * DAY
+		env.m.record({ action = "custom", target = 4, note = "game.new" }, { by = "server" })
+		env.h:tick(16)
+		local list = env.shared()["Moderation/a/u/4"]
+		expect(#list).toBe(1)
+		expect(list[1].note).toBe("game.new")
+	end)
+
+	it("a sweep after the marker reads only the days that expired since", function()
+		local env = H.boot({ config = { audit = { retentionDays = 2 } } })
+		env.h:tick(16) -- the start-up sweep: every expired day up to the marker
+		expect(env.shared()["Moderation/a/s"]).never.toBe(nil)
+		local before = env.h.clock // DAY
+		local c = counter(env)
+		env.h.clock += 7 * 3600 -- the next sweep (6 h cadence); without the marker it re-reads 9 days
+		env.h:tick(16)
+		task.wait(0.05)
+		local dirReads = 0
+		for _, k in c.keys do
+			if string.sub(k, -2) == "/d" then
+				dirReads += 1
+			end
+		end
+		expect(dirReads).toBe(env.h.clock // DAY - before)
 	end)
 end)
 
