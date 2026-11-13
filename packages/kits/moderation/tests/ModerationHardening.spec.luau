@@ -8,6 +8,7 @@
 	      persisted marker and catches days a short look-back would miss
 	  L   flushes: appends made while an update yields are kept; one flush at a time
 	  Dogfood: ladder steps may carry `key`, offences `warnKey` (validated at boot)
+	  Fix 2: an absent-target punish is refused ("failed") when Admin.limitsOf errors, never sent uncapped
 ]]
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StudWork = require(ReplicatedStorage:WaitForChild("Framework"))
@@ -338,5 +339,40 @@ describe("ladder message keys (dogfood)", function()
 				},
 			})
 		end, "offenses.rules.warnKey")).toBe(true)
+	end)
+end)
+
+describe("fix 2: role caps on an absent-target punish fail closed", function()
+	it("Admin.limitsOf erroring refuses the punish ('failed', audited); nothing is sent", function()
+		local admin = H.fakeAdmin({ ranks = { [10] = 200 }, perms = { [10] = { ["*"] = true } } })
+		local broken = true
+		local realLimits = admin.api.limitsOf
+		admin.api.limitsOf = function(p)
+			if broken then
+				error("limits unavailable")
+			end
+			return realLimits(p)
+		end
+		local store = StudWork.test.memoryStore()
+		local a = H.boot({ admin = admin, store = store, jobId = "server-a" })
+		local b = H.boot({ store = store, jobId = "server-b" })
+		local staff = a.add(10)
+		expect(select(2, a.m.punish(2, "rules", { by = staff }))).toBe("failed")
+		a.h:tick(16)
+		local refused = H.find(a.audit({ target = 2 }), function(e)
+			return e.status == "refused"
+		end)
+		expect(#refused).toBe(1)
+		expect(refused[1].by).toBe(10)
+		-- nothing was delivered: the target joins elsewhere with no strike
+		local p = b.add(2)
+		b.h:tick(2)
+		expect(#b.notices).toBe(0)
+		b.h:removePlayer(p)
+		local saved = b.h:saved(p).moderation
+		expect(saved == nil or #saved.strikes == 0).toBe(true)
+		-- with Admin answering again the same punish is sent
+		broken = false
+		expect(select(2, a.m.punish(3, "rules", { by = staff }))).toBe("sent")
 	end)
 end)

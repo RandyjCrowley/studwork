@@ -958,7 +958,12 @@ function Server.new(opts: any?): any
 		local caps: any = nil
 		if act.kind == "staff" and adminOn() and type(ctx.deps[Admin].limitsOf) == "function" then
 			local okCaps, limits = pcall(ctx.deps[Admin].limitsOf, act.player)
-			if okCaps and type(limits) == "table" then
+			if not okCaps or type(limits) ~= "table" then
+				-- (fix 2) caps unknown: refuse rather than send an uncapped punish (fails closed)
+				ctx.log.warn(`punish: Admin.limitsOf failed: {tostring(limits)}`)
+				refuse(act, "punish", uid, "failed")
+				return false, "failed", nil
+			else
 				caps = {
 					maxBanSeconds = if type(limits.maxBanSeconds) == "number"
 						then limits.maxBanSeconds

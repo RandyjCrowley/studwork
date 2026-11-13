@@ -3,7 +3,9 @@
 	Addendum G (after the final review), end to end with the REAL Admin, Moderation and Reports:
 	  H1  a staff target whose role lookup failed is unknown, never "not staff": Moderation refuses
 	      (unknown_rank) and Reports hides reports about them; Admin.rankOfChecked
-	  M   the Reports viewer rule never spends a group lookup (rank stored with the report)
+	  M   the Reports viewer rule never spends a group lookup: Admin's in-server and cached ranks only
+	      (fix 2: a rank remembered from an earlier report is never used; unknown = hidden)
+	  L   (fix 2) queue() summaries carry the documented fields only (no target rank)
 	  M   an absent-target punish carries the sender's role caps and they are enforced on delivery
 	  L   unban / history don't count toward bansPerHour; a claimed report is resolved only by its
 	      claimer or a higher rank
@@ -109,7 +111,7 @@ describe("H1: an unresolved staff target fails closed", function()
 end)
 
 describe("the Reports viewer rule spends no group lookup", function()
-	it("offline targets: Admin's cache or the rank stored with the report; unknown = hidden", function()
+	it("offline targets: Admin's cache only; once it expires the rank is unknown and hidden", function()
 		local env = boot({ groups = GROUPS })
 		env.groups.setRoles(7, GROUP_ADMIN, { { Id = 1, Name = "Lead", Rank = 250 } })
 		local mod = env.add(MOD)
@@ -124,22 +126,104 @@ describe("the Reports viewer rule spends no group lookup", function()
 			local r = env.h:addPlayer({ userId = 70000 + n })
 			expect(env.reports.submit(r, target, "harassment", nil)).toBe(true)
 		end
-		-- every target leaves, and the group cache expires
+		-- every target leaves: Admin's group cache still knows their ranks
 		env.h:removePlayer(groupAdmin)
 		for _, t in targets do
 			env.h:removePlayer(t)
 		end
-		env.h:tick(700)
 		local before = env.groups.lookups()
 		local rows = env.fetch(mod, "reports", 1)
 		expect(env.groups.lookups()).toBe(before)
-		-- the five regular players (rank 0 stored with their reports) are shown; the admin isn't
+		-- the five regular players (cached rank 0) are shown; the admin isn't
 		expect(#rows.rows).toBe(5)
 		expect(mentions(rows, GROUP_ADMIN)).toBe(false)
 		local okQ, list = env.reports.queue({ by = mod })
 		expect(okQ).toBe(true)
 		expect(#list).toBe(5)
 		expect(env.groups.lookups()).toBe(before)
+		-- (fix 2) the group cache expires: every rank is unknown, so every report is hidden from the
+		-- moderator (trusted code still sees them); still no lookup spent
+		env.h:tick(700)
+		rows = env.fetch(mod, "reports", 1)
+		expect(#rows.rows).toBe(0)
+		okQ, list = env.reports.queue({ by = mod })
+		expect(okQ).toBe(true)
+		expect(#list).toBe(0)
+		local okAll, all = env.reports.queue({ by = "server" })
+		expect(okAll).toBe(true)
+		expect(#all).toBe(6)
+		expect(env.groups.lookups()).toBe(before)
+	end)
+
+	it(
+		"fix 2: a player reported as rank 0 and promoted later is hidden while the new rank is unknown",
+		function()
+			local env = boot({ groups = GROUPS })
+			local mod = env.add(MOD)
+			-- not in the group yet: rank 0, known, so the report is visible
+			local x = env.add(GROUP_ADMIN)
+			expect(env.admin.rankOfChecked(x)).toBe(0)
+			local r1 = env.h:addPlayer({ userId = 70001 })
+			expect(env.h:action(r1, I.Reports, "submit", GROUP_ADMIN, "harassment", nil)).toBe(true)
+			expect(mentions(env.fetch(mod, "reports", 1), GROUP_ADMIN)).toBe(true)
+			-- promoted to a group admin role; leaves, the cache expires, and rejoins while the lookup fails
+			env.groups.setRoles(7, GROUP_ADMIN, { { Id = 1, Name = "Lead", Rank = 250 } })
+			env.h:removePlayer(x)
+			env.h:tick(700)
+			env.groups.failNext(1)
+			x = env.add(GROUP_ADMIN)
+			expect(env.admin.rankOfChecked(x)).toBe(nil)
+			-- the rank 0 known when the report was filed doesn't make it visible
+			local rows = env.fetch(mod, "reports", 1)
+			expect(mentions(rows, GROUP_ADMIN)).toBe(false)
+			local okQ, list = env.reports.queue({ by = mod })
+			expect(okQ).toBe(true)
+			expect(#list).toBe(0)
+			-- nor does another report filed while the rank is unknown
+			local r2 = env.h:addPlayer({ userId = 70002 })
+			expect(env.h:action(r2, I.Reports, "submit", GROUP_ADMIN, "harassment", nil)).toBe(true)
+			okQ, list = env.reports.queue({ by = mod })
+			expect(okQ).toBe(true)
+			expect(#list).toBe(0)
+			local _, all = env.reports.queue({ by = "server" })
+			expect(#all).toBe(1)
+			expect(select(2, env.reports.detail(all[1].id, { by = mod }))).toBe("not_found")
+			expect(select(2, env.reports.claim(all[1].id, { by = mod }))).toBe("not_found")
+			-- once Admin knows the rank (300 > the moderator's 200), it stays hidden
+			env.h:tick(61)
+			expect(env.admin.rankOfChecked(x)).toBe(300)
+			okQ, list = env.reports.queue({ by = mod })
+			expect(#list).toBe(0)
+		end
+	)
+
+	it("fix 2: queue() summaries carry the documented fields only", function()
+		local env = boot()
+		local mod = env.add(MOD)
+		env.add(PLAYER)
+		local r = env.h:addPlayer({ userId = 70001 })
+		expect(env.h:action(r, I.Reports, "submit", PLAYER, "harassment", nil)).toBe(true)
+		local documented = {
+			id = true,
+			at = true,
+			lastAt = true,
+			target = true,
+			targetName = true,
+			category = true,
+			count = true,
+			distinct = true,
+			status = true,
+			claimedBy = true,
+		}
+		for _, who in { mod, "server" } do
+			local ok, list = env.reports.queue({ by = who })
+			expect(ok).toBe(true)
+			expect(#list).toBe(1)
+			for k in list[1] do
+				expect(documented[k]).toBe(true)
+			end
+			expect(list[1].targetRank).toBe(nil)
+		end
 	end)
 end)
 

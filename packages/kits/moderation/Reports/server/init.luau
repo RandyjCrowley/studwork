@@ -51,6 +51,8 @@ local PRUNE_SECONDS = 5
 local COUNT_CACHE_SECONDS = 60 -- how long a queue count is trusted before maxOpen re-counts
 local TAB_ROWS = 20
 local TAB_DETAILS = 3 -- full records read per tab page (the viewer's own claims only)
+local TAB_CALLS = 2 -- index range reads per tab fetch, whatever queue.maxOpen is (fix 2)
+local TAB_WALK_SECONDS = 30 -- how long a staff member's index walk is resumed by their next pages
 local QUEUE_DEFAULT = 50
 
 local Server = {}
@@ -135,9 +137,8 @@ function Server.new(): any
 	local recent: { { userId: number, name: string, at: number } } = {}
 	local stats: { [string]: number } = {}
 	local map: any = nil
-	-- the target's rank stored with its report (Addendum G): the viewer rule's fallback when Admin
-	-- doesn't know the rank without a group lookup
-	local storedRank: { [number]: number } = {}
+	-- per staff user id: their Reports tab walk (fix 2), resumed by their next pages
+	local tabWalks: { [number]: any } = {}
 	-- the maxOpen count cache (M15)
 	local cachedCount, createdSince, scannedAt = 0, 0, nil :: number?
 
@@ -226,8 +227,9 @@ function Server.new(): any
 		return fallbackAdmin(by)
 	end
 
-	-- a target's rank when Admin knows it without spending a group lookup (Admin.rankOfChecked), else
-	-- the rank stored with the report; nil = unknown (Addendum G: the viewer rule fails closed)
+	-- a user's CURRENT rank when Admin knows it without spending a group lookup (Admin.rankOfChecked);
+	-- nil = unknown. Never a rank remembered from an earlier report (fix 2: the user may have been
+	-- promoted since), so the viewer rule hides and the resolve override is refused (fails closed, H1).
 	local function knownRank(target: number): number?
 		local A = ctx.deps[Admin]
 		local checked = A.rankOfChecked
@@ -242,14 +244,11 @@ function Server.new(): any
 			return if ok and known == true and type(r) == "number" then r else nil
 		end
 		local ok, r = pcall(checked, online[target] or target)
-		if ok and type(r) == "number" then
-			return r
-		end
-		return storedRank[target]
+		return if ok and type(r) == "number" then r else nil
 	end
 
 	-- function(targetUserId) -> visible to this viewer (B6). Never spends a group lookup: Admin's
-	-- in-server and cached ranks only, then the rank stored with the report; unknown = hidden.
+	-- in-server and cached ranks only; unknown = hidden.
 	local function viewerFilter(by: any, kind: string): (number) -> boolean
 		if kind ~= "staff" then
 			return function(_target: number): boolean
@@ -287,9 +286,6 @@ function Server.new(): any
 
 	local function writeIndex(rec: any)
 		local summary = Record.summary(rec)
-		if type(rec.targetRank) == "number" then
-			storedRank[rec.target] = rec.targetRank
-		end
 		local sortKey = Record.sortKey(rec)
 		local ok, why = map.update(
 			tostring(math.floor(rec.target)),
@@ -309,6 +305,7 @@ function Server.new(): any
 		if ok then
 			cachedCount = math.max(0, cachedCount - 1)
 		end
+		table.clear(tabWalks) -- this server's tab pages start over
 	end
 
 	local function isStale(rec: any): boolean
@@ -331,13 +328,32 @@ function Server.new(): any
 	-- (Addendum G) the store has no open record for `target`: drop its index entry when that entry
 	-- still names `reportId` (or any id when reportId is nil), so a ghost left by a submit/resolve
 	-- race doesn't stay in the queue
+	--
+	-- (fix 2) A sorted map has no conditional remove (an update returning nil cancels), so the drop
+	-- is made safe by re-checking the record AFTER the remove: a submit writes its record before its
+	-- index entry, so if a submit's entry was removed by mistake, its record is already there and the
+	-- entry is written back. The remove only happens while the record is still closed.
 	local function dropGhost(target: number, reportId: string?)
 		local name = tostring(math.floor(target))
 		local ok, value = map.get(name)
-		if ok and type(value) == "table" and (reportId == nil or value.id == reportId) then
-			removeIndex(target)
-			count("ghost_removed")
+		if not ok or type(value) ~= "table" or (reportId ~= nil and value.id ~= reportId) then
+			return
 		end
+		local okBefore, before = readRecord(target)
+		if
+			not okBefore
+			or (type(before) == "table" and (before.status == "open" or before.status == "claimed"))
+		then
+			return -- unknown, or open again: leave the entry
+		end
+		removeIndex(target)
+		local okAfter, after = readRecord(target)
+		if okAfter and type(after) == "table" and (after.status == "open" or after.status == "claimed") then
+			writeIndex(after)
+			count("ghost_restored")
+			return
+		end
+		count("ghost_removed")
 	end
 
 	-- every index entry, lowest priority first (bounded by maxOpen + one page)
@@ -571,16 +587,6 @@ function Server.new(): any
 		end
 
 		local clean = filterNote(reporter, note)
-		-- (Addendum G) the target's rank when Admin knows it now (never a group lookup): stored with
-		-- the report as the viewer rule's fallback
-		local targetRank: number? = nil
-		if adminOn then
-			local checked = ctx.deps[Admin].rankOfChecked
-			if type(checked) == "function" then
-				local okRank, r = pcall(checked, targetPlayer or targetUserId)
-				targetRank = if okRank and type(r) == "number" then r else nil
-			end
-		end
 		local input: Record.Input = {
 			reporter = reporter.UserId,
 			target = targetUserId,
@@ -591,7 +597,6 @@ function Server.new(): any
 			server = serverId(),
 			placeVersion = placeVersion(),
 			context = buildContext(targetUserId, targetPlayer),
-			targetRank = targetRank,
 		}
 		local opts = {
 			perTargetPerDay = cfg.limits.perTargetPerDay,
@@ -648,42 +653,57 @@ function Server.new(): any
 		return true, nil
 	end
 
-	-- the index summaries this viewer may see, highest priority first. Pages through the whole index
-	-- (Addendum G), at most queue.maxOpen + one page of entries read.
-	local function listQueue(by: any, kind: string, status: string?, limit: number): { any }
-		local visible = viewerFilter(by, kind)
-		local out = {}
-		local upper: any = nil
-		local read = 0
+	-- a walk down the index, highest priority first. walk() reads whole pages (so a walk can be
+	-- resumed), at most `calls` range reads, and stops when `limit` visible summaries are collected,
+	-- the index ends, or queue.maxOpen + one page of entries were read (Addendum G). A failed read
+	-- ends the walk with `failed` set. Summaries are rebuilt with Record.summary: game code gets
+	-- the documented fields only (fix 2), whatever an older build stored in the index.
+	local function newWalk(): any
+		return { out = {}, upper = nil, read = 0, done = false, failed = false, at = ctx.now() }
+	end
+
+	local function walk(w: any, visible: (number) -> boolean, status: string?, limit: number, calls: number)
 		local bound = ctx.config.queue.maxOpen + PAGE
-		while #out < limit and read < bound do
-			local ok, page = map.range("desc", PAGE, nil, upper)
-			if not ok or type(page) ~= "table" then
-				return out
+		local n = 0
+		while not w.done and #w.out < limit and n < calls do
+			if w.read >= bound then
+				w.done = true
+				break
 			end
-			read += #page
+			n += 1
+			local ok, page = map.range("desc", PAGE, nil, w.upper)
+			if not ok or type(page) ~= "table" then
+				w.done, w.failed = true, true
+				break
+			end
+			w.read += #page
 			for _, item in page do
 				local s = item.value
-				if type(s) == "table" and type(s.target) == "number" and type(s.targetRank) == "number" then
-					storedRank[s.target] = s.targetRank
-				end
 				if
 					type(s) == "table"
 					and type(s.target) == "number"
 					and (status == nil or s.status == status)
 					and visible(s.target)
 				then
-					table.insert(out, table.clone(s))
-					if #out >= limit then
-						break
-					end
+					table.insert(w.out, Record.summary(s))
 				end
 			end
 			if #page < PAGE then
-				break
+				w.done = true
+			else
+				local last = page[#page]
+				w.upper = { key = last.key, sortKey = last.sortKey }
 			end
-			local last = page[#page]
-			upper = { key = last.key, sortKey = last.sortKey }
+		end
+	end
+
+	-- the index summaries this viewer may see, highest priority first, through the whole index
+	local function listQueue(by: any, kind: string, status: string?, limit: number): { any }
+		local w = newWalk()
+		walk(w, viewerFilter(by, kind), status, limit, math.huge)
+		local out = w.out
+		while #out > limit do
+			table.remove(out)
 		end
 		return out
 	end
@@ -786,6 +806,7 @@ function Server.new(): any
 			return false, result
 		end
 		writeIndex(stored)
+		table.clear(tabWalks) -- this server's tab pages show the claim
 		audit("report_claimed", target, by, nil, nil)
 		return true, nil
 	end
@@ -936,12 +957,23 @@ function Server.new(): any
 		if not okRead or canRead ~= true then
 			return { rows = {}, columns = columns }
 		end
-		-- (Addendum G) every page of the queue, up to queue.maxOpen reports
+		-- (Addendum G) every page of the queue, up to queue.maxOpen reports. (fix 2) A fetch reads at
+		-- most TAB_CALLS index pages whatever maxOpen is: page 1 starts a new walk, later pages resume
+		-- this staff member's walk while it is fresh, so paging forward costs one step per page.
 		local pages = math.max(1, math.ceil(ctx.config.queue.maxOpen / TAB_ROWS))
 		local p = if type(page) == "number" and page == page
 			then math.clamp(math.floor(page), 1, pages)
 			else 1
-		local all = listQueue(staff, "staff", nil, p * TAB_ROWS)
+		local w = tabWalks[staff.UserId]
+		if p == 1 or w == nil or ctx.now() - w.at >= TAB_WALK_SECONDS then
+			w = newWalk()
+			tabWalks[staff.UserId] = w
+		end
+		walk(w, viewerFilter(staff, "staff"), nil, p * TAB_ROWS, TAB_CALLS)
+		if w.failed then
+			tabWalks[staff.UserId] = nil
+		end
+		local all = w.out
 		local rows = {}
 		local details = 0
 		for i = (p - 1) * TAB_ROWS + 1, math.min(#all, p * TAB_ROWS) do
@@ -1113,6 +1145,7 @@ function Server.new(): any
 		end)
 		ctx.lifecycle.onPlayerRemoving(function(player: any)
 			online[player.UserId] = nil
+			tabWalks[player.UserId] = nil
 			dropRecent(player.UserId)
 			if ctx.config.recentSeconds > 0 then
 				table.insert(recent, { userId = player.UserId, name = player.Name, at = ctx.now() })

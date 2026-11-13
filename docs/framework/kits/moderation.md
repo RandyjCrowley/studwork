@@ -60,6 +60,14 @@ Admin = {
 TextFilter = { maxLength = 200 },
 ```
 
+**Trying the kit before it is released.** A game pins StudWork at a release tag, and
+`tools/new-project --tag` accepts only a tag that exists in the `--url` repo, so a kit that is still
+on a branch can't be pinned directly (a `--ref` option is proposed in the pending file). Until then:
+clone the branch locally (`git clone --branch <branch> <studwork-url> studwork-src`), make a local
+annotated tag in that clone only (`git -C studwork-src tag -a v1.7.99 -m "local trial"`; never
+push it), and run `studwork-src/tools/new-project <path> --url studwork-src --tag v1.7.99`.
+Throw the project away once the release tag exists; never publish a game pinned to a local tag.
+
 ```lua
 -- spec sketch (the kit's real specs: packages/kits/moderation/tests/*.spec.luau)
 -- path from this repo's root; from a game see "Tests (mocked)" below (studwork/... and (require :: any))
@@ -92,6 +100,26 @@ h:use(Moderation).kick(target, { by = "server", key = "Moderation.kick.rules" })
   `audit` tab and the audit sink; Reports registers the `reports` tab with its `claim` and
   `resolve` row actions. Module refs can't form a cycle, which is why the arrows point only
   toward Admin.
+- **API or extension.** Each module has two surfaces. Its **API** (`ctx.deps[Admin]`,
+  `StudWork.use(Admin)` in game code) is for calls at any time; its **extensions**
+  (`ctx.depsExt[Admin]`) are registration hooks, called from your module's `init` (most raise an
+  error after start). A function on one is not on the other: `ctx.deps[Admin].onStaffMove` is nil.
+  For an optional dependency check `ctx.isEnabled(Admin)` first.
+
+  | Module | API (`ctx.deps[Ref]`) | Extensions (`ctx.depsExt[Ref]`, in `init`) |
+  |---|---|---|
+  | Admin | `can`, `allow`, `rankOf`, `rankOfChecked`, `rankOfUserId`, `studioRoleOnly`, `limitsOf`, `roleOf`, `isStaff`, `permissions`, `onlineStaff`, signal `StaffJoined` | `registerPermission`, `registerAction`, `registerTab`, `registerDataView`, `onStaffMove`, `registerAuditSink`, `registerTextFilter` |
+  | Moderation | `ban`, `unban`, `history`, `kick`, `serverBan`, `mute`, `unmute`, `isMuted`, `warn`, `punish`, `report`, `record`, `audit`, its signals | none |
+  | Reports | `submit`, `queue`, `detail`, `claim`, `resolve`, `registerContext`, signals `Submitted`, `Resolved` | `registerContext` (the same function) |
+
+  ```lua
+  -- your anti-cheat module (dependsOn/optional lists Admin)
+  function server.init(ctx)
+  	if ctx.isEnabled(Admin) then
+  		ctx.depsExt[Admin].onStaffMove(function(staff, target, kind) exempt(target) end)
+  	end
+  end
+  ```
 - **Each works alone.**
 
 | Enabled | What you get | Fallbacks |
@@ -293,7 +321,9 @@ fresh count (documented limit). Bans are also recorded in that staff member's ow
 
 ### Extensions (call in `init`) (contract)
 
-All but `onStaffMove` raise an error when called after start.
+Reached through `ctx.depsExt[Admin]` (list Admin in your module's `dependsOn` or `optional`), not
+through the API: `ctx.deps[Admin].registerTab` is nil. All but `onStaffMove` raise an error when
+called after start.
 
 - `registerPermission(name, { roles: { string }? }?)`: `name` is 1..64 letters, digits, `_` or
   `.`; a built-in or already registered name errors.
@@ -483,6 +513,25 @@ None. Roles come from `ServerConfig` and group lookups each session.
 | `history.cacheSeconds` | `60` | a `history` result is reused for this long |
 | `onUnknownStatus` | `"admit"` | when the pending-ban index can't be read at a join: `"admit"` (let in, re-check every `unknownRecheckSeconds`) or `"hold"` (kick with `Moderation.kick.hold`) |
 
+A ladder's steps have different fields (`{ action, key }`, `{ action, seconds }`, `{ action }`), and
+luau-lsp in a `--!strict` `Balance.luau` refuses a table literal that mixes them ("Table type ... not
+compatible"). Cast the list:
+
+```lua
+-- Balance.luau (--!strict)
+Moderation = {
+	warn = { presetKeys = { "Moderation.warn.rules", "game.warn.teleport" } },
+	ladders = {
+		anticheat = {
+			{ action = "warn", key = "game.warn.teleport" },
+			{ action = "mute", seconds = 300 },
+			{ action = "kick" },
+		} :: { any }, -- mixed step shapes: one cast per ladder
+	},
+	offenses = { teleport = { ladder = "anticheat", displayKey = "Moderation.ban.cheating" } },
+},
+```
+
 ### ServerConfig (`ServerConfig.Moderation`)
 
 | Key | Meaning |
@@ -559,7 +608,8 @@ inside `ctx.tx`. All take a required `opts.by` (see Actors) and return `(ok, sta
   returns `(true, "sent", "sent")`; a staff sender must then hold the permission of every step of
   that offence's ladder, and the sender's role caps (`maxBanSeconds`, `maxMuteSeconds`) travel with
   the message: the target's server refuses a step longer than them (`"too_long_for_role"`,
-  audited `"refused"`). Refused: `(false, reason)`. A strike is recorded only when the step was
+  audited `"refused"`). When `Admin.limitsOf` errors the caps are unknown and nothing is sent:
+  `(false, "failed")`, audited `"refused"`. Refused: `(false, reason)`. A strike is recorded only when the step was
   applied (`"done"`, `"sent"`, `"banned"`, `"pending"`), never for a refused or failed step.
 - `report(target: Player | number, source, severity, details?) -> boolean` **(contract)**: the
   automatic hook for your anti-cheat or chat heuristics. Never yields (the punish is spawned).
@@ -734,20 +784,29 @@ capped one doesn't, so a client timing the toast can tell them apart (see the pe
   `status` `"open"` or `"claimed"`; `limit` default 50, at most `max(200, queue.maxOpen)`; the
   index is paged through (200 entries a `range`), so every open report is reachable. Never
   contains reports whose target is the viewer or a staff member of equal or higher rank (with
-  Admin off: targets in the admins list). The target's rank comes only from what is known without
-  a group lookup (`Admin.rankOfChecked`, then the rank stored with the report when it was filed);
-  a target whose rank is unknown is **hidden**, so listing the queue never spends Admin's
-  `groupLookupsPerMinute`. `ReportSummary = { id, at, lastAt, target, targetName, category, count, distinct,
-  status, claimedBy? }` (no reporter ids, no notes).
+  Admin off: targets in the admins list). The target's rank is its **current** rank as Admin knows
+  it without a group lookup (`Admin.rankOfChecked`); a target whose rank is unknown is **hidden**
+  (never a rank remembered from when the report was filed: the player may have been promoted
+  since), so listing the queue never spends Admin's `groupLookupsPerMinute`. With
+  `ServerConfig.Admin.groups` set, the rank of a player who left is known only while Admin's group
+  cache holds it (`groupCacheSeconds`, default 600): after that, reports about them are hidden from
+  staff until the player is in a server again (or another lookup caches the rank); trusted code
+  (`by = "server"`, the console) still sees every report. Raise `groupCacheSeconds` if your staff
+  work the queue long after the reported players leave. With only the `users` map every rank is
+  known. `ReportSummary = { id, at, lastAt, target, targetName, category, count, distinct,
+  status, claimedBy? }` (exactly these fields: no reporter ids, no notes, no ranks).
 - `detail(reportId, { by }) -> (ok, Report | reason)` **(contract)**: needs `reports.read`; the
   only path to a report's notes and reporter ids (one store read). Hidden or missing:
   `"not_found"`. A queue entry whose report key is gone (a resolve that raced a submit in another
-  server) is removed from the index when staff open, claim or resolve it.
+  server) is removed from the index when staff open, claim or resolve it; the record is read again
+  after the remove, and if a new report about that player was filed in the meantime its entry is
+  written back.
 - `claim(reportId, { by }) -> (ok, reason?)` **(contract)**: needs `reports.resolve`; `"claimed"`
   when another staff member holds it. Audited `"report_claimed"`.
 - `resolve(reportId, resolution, { by, note? }) -> (ok, reason?)` **(contract)**: needs
   `reports.resolve`; a report claimed by another staff member can be resolved only by that
-  claimer or by staff of a higher rank (`"server"` and `"console"` always), else `"claimed"`; `resolution` is `"actioned"`, `"no_action"` or `"dismissed"`; `note` one of
+  claimer or by staff of a higher rank (`"server"` and `"console"` always), else `"claimed"`; the
+  claimer's rank must be known now (`Admin.rankOfChecked`): unknown is `"claimed"` too; `resolution` is `"actioned"`, `"no_action"` or `"dismissed"`; `note` one of
   `Reports.resolveNote.actioned`, `.noViolation`, `.duplicate`, `.insufficient`. Writes an audit
   entry `"report_resolved"` (reason key `Reports.resolution.<resolution>`) through
   `Moderation.record`, **without reporter ids**, and clears the per-target key and its index
@@ -788,7 +847,11 @@ animations, so reduced motion is respected by construction).
 
 The staff queue is the **Reports** tab in Admin's panel (`reports.read`, the same viewer rules as
 `queue`): 20 rows per page, as many pages as `queue.maxOpen` needs, columns id, when, player (`Name (id)`), category, count, status,
-notes, plus reporters (the distinct count) with `reports.reporters`. Notes and reporter ids are
+notes, plus reporters (the distinct count) with `reports.reporters`. One page fetch reads at most
+two index pages (400 entries) whatever `queue.maxOpen` is: page 1 starts from the top, and the
+next pages continue the same staff member's walk for 30 seconds (a claim or resolve in this server
+starts it over), so page forward from page 1; a page far past the walk comes back empty until the
+pages before it were fetched. Notes and reporter ids are
 filled in only on rows the viewer has claimed (at most 3 full reads per page). Row actions:
 `claim` and `resolve` (`reports.resolve`; resolve offers the three resolutions and the four note
 keys).
@@ -814,7 +877,7 @@ anything yields).
 
 | Store | Key | Holds |
 |---|---|---|
-| `ctx.data.shared` | `r/t/<userId>` | the merged open report about one target (with its per-day count for `perTargetPerDay`, and the target's rank when known at report time); closed and deleted when read after `queue.indexExpiryDays` without a write |
+| `ctx.data.shared` | `r/t/<userId>` | the merged open report about one target (with its per-day count for `perTargetPerDay`); closed and deleted when read after `queue.indexExpiryDays` without a write |
 | sorted map `queue` | key `targetUserId` | a `ReportSummary`; sort key = priority (distinct reporters, most first, then `at`); expiry `queue.indexExpiryDays`, renewed on every write. The panel lists the queue with `range`, never by rewriting a value |
 
 Resolved reports keep no key of their own: they become an audit entry (no reporter ids). A
@@ -942,7 +1005,7 @@ accounts get stolen or misused. The kit is built to keep each of those bounded.
 | Game code forwards a client request and forgets `by` | `by` is required; `nil` raises an error, so nothing runs with server power by accident |
 | Game code forwards a player's text with `by = "server"` | not filtered (developer text): pass the Player as `by` so the text is filtered |
 | A moderator bans an admin, or themselves | `"outranked"`; self-action is refused in Studio too (the outranked check is skipped there only for `studioRole`-only targets) |
-| A moderator acts on an admin whose group role hasn't resolved yet | `rankOfChecked` is unknown: `"unknown_rank"`, and reports about them are hidden |
+| A moderator acts on an admin whose group role hasn't resolved yet | `rankOfChecked` is unknown: `"unknown_rank"`, and reports about them are hidden (also when the report was filed before they were promoted: a rank from filing time is never used) |
 | A moderator bans an admin who is offline or in another server | `Admin.rankOfUserId` looks the target up; a failed lookup refuses with `"unknown_rank"` |
 | A moderator bans permanently or for a year | `ban.permanent` needed; `maxBanSeconds` (`"too_long_for_role"`) |
 | A helper mutes someone for a week | the role's `maxMuteSeconds` (helper 1 h, moderator 1 day: `"too_long_for_role"`) |
@@ -1102,10 +1165,13 @@ passed as `harness({ services = { ... } })`; the framework ships no moderation f
   `IntegrationHardening.spec.luau`: `rankOfChecked` (unknown while a lookup failed, never a lookup
   for a user id), bans-only `bansPerHour`, spectate cleared on leave; bounded audit reads (store
   updates counted per read), the TTL-only cache, retention on read and on write, the sweep marker,
-  flush races; ladder `key` and `warnKey`; the Reports viewer rule with an unknown rank, the whole
-  queue past 200 entries, ghost and stale entries, claimer-only resolve; and, with the real Admin
-  and a failing `GroupService` fake, unknown ranks failing closed in Moderation and Reports and the
-  sender's role caps on an absent-target punish.
+  flush races; ladder `key` and `warnKey`; an absent punish refused when `limitsOf` errors; the
+  Reports viewer rule with an unknown rank (also for a target reported before a promotion), the
+  whole queue past 200 entries, ghost and stale entries (a submit racing a ghost drop keeps its
+  entry), claimer-only resolve (an unknown claimer rank is never overridden), at most two index
+  reads per tab fetch; and, with the real Admin and a failing `GroupService` fake, unknown ranks
+  failing closed in Moderation and Reports, reports hidden once the group cache expires, summaries
+  without extra fields, and the sender's role caps on an absent-target punish.
 - `Integration.spec.luau`, `ModerationSim.spec.luau` (multi-server simulations: outage ban, mute
   and kick reaching a second server, full ladder, report spam, faked requests, the staff list never
   in non-staff state) and a bench variant with the three modules at 50 players
@@ -1113,10 +1179,30 @@ passed as `harness({ services = { ... } })`; the framework ships no moderation f
 
 **From a game's own specs.** The fakes are plain Luau and work from a game: in a single-game
 project the path is `studwork/packages/kits/moderation/tests/Fakes.luau` (a games repo:
-`roblox-core/packages/...`), relative to the project root where `tools/test` runs. luau-lsp
-resolves string requires relative to the file and reports "Unknown require", so require it as
-`(require :: any)(...)` in a `--!strict` spec. Kit action ids are lowercase (`"submit"`, `"run"`,
-`"fetch"`, `"panelOpen"`) when you call `h:action`.
+`roblox-core/packages/...`), relative to the project root where `tools/test` runs. Kit action ids
+are lowercase (`"submit"`, `"run"`, `"fetch"`, `"panelOpen"`) when you call `h:action`.
+
+**Spec strictness.** The specs the tools generate (`GameModule.spec.luau` from `tools/new-game` /
+`tools/new-project`, `tools/make-module`'s `tests/`) start with `--!nocheck`, and that is the
+convention for specs: they run in Lune and aren't in the Rojo sourcemap, so luau-lsp can't resolve
+`require(script.Parent.ServerConfig)` (the line [testing.md](../testing.md) uses) or a string
+require such as the Fakes path ("Unknown require"). Keep `--!nocheck` in a spec that requires
+`ServerConfig`. If you want a spec `--!strict`, cast every such require, `(require :: any)(...)`,
+including `ServerConfig`; `tools/typecheck` then checks the rest.
+
+**Notes need a content-sharing policy in specs.** `TextFilter.respectContentSharing` is on by
+default, and the harness knows no player's `PolicyService` answer, so a report note (or a staff
+announcement) from a player whose policy is unknown is dropped (the report itself is still filed).
+Give the authors a policy:
+
+```lua
+local h = StudWork.test.harness({
+	modules = modules, config = config, serverConfig = ServerConfig,
+	policy = { [reporterId] = { IsContentSharingAllowed = true } }, -- one entry per note author
+	services = { TextService = StudWork.test.fakes.textService(), GroupService = Fakes.groupService(),
+		Players = Fakes.players(), TextChatService = Fakes.textChatService() },
+})
+```
 
 A game whose `ServerConfig.Admin.groups` is set needs a `GroupService` in its `Boot.spec.luau`:
 the sim has none, so the role lookup fails and `bootWarnings` is not empty. Pass the fake through
