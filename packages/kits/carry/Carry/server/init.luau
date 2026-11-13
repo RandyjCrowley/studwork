@@ -136,6 +136,15 @@ function Server.new(): any
 	local lastMotion = -math.huge
 	local scratch: { any } = {}
 
+	-- logic-tick scratch, reused across objects and ticks (stepCarried never runs re-entrantly and keeps none of
+	-- these past its return): no per-carrier or per-object table churn on the steady carried path
+	local holdOffset = ZERO -- cfg.holdOffset as a vector (set in init); the hold CF has the identity rotation
+	local occupied: { any } = {}
+	local occPool: { any } = {}
+	local implied: { [number]: vector } = {}
+	local speeds: { number } = {}
+	local clampParams = { speed = 0, dt = 0, maxDt = 0, riseSpeed = 0, fallSpeed = 0 }
+
 	local impl: any = {}
 
 	-- helpers -------------------------------------------------------------------------------------------
@@ -336,7 +345,12 @@ function Server.new(): any
 
 	local function samplePositions(player: any, acc: vector)
 		local rawP = world.rootOf(player)
-		lastPos[player] = { acc = acc, raw = rawP }
+		local last = lastPos[player]
+		if last == nil then
+			lastPos[player] = { acc = acc, raw = rawP }
+		else
+			last.acc, last.raw = acc, rawP
+		end
 	end
 
 	-- accepted positions ------------------------------------------------------------------------------------
@@ -580,11 +594,11 @@ function Server.new(): any
 		local rules = rulesFor(obj)
 		local def = obj.def
 		local dt = t - obj.lastAt
-		local holdOffset = vector.create(cfg.holdOffset[1], cfg.holdOffset[2], cfg.holdOffset[3])
-		local holdCF = CF.new(holdOffset)
 
-		-- 1. accepted carrier positions; an untrusted or missing one loses the slot
-		local occupied: { any } = {}
+		-- 1. accepted carrier positions; an untrusted or missing one loses the slot. Each entry is a pooled table;
+		-- its hold CF is root * CF(holdOffset): the root's rotation (shared, never mutated) and the offset point.
+		table.clear(occupied)
+		local n = 0
 		for i = 1, def.carriers.max do
 			local p = obj.slots[i]
 			if p ~= nil then
@@ -594,10 +608,22 @@ function Server.new(): any
 				elseif not trusted and rules.untrustedCarrier then
 					impl.release(obj, p, "teleport")
 				else
-					table.insert(
-						occupied,
-						{ index = i, player = p, pos = cf.p, trusted = trusted, hold = CF.mul(cf, holdCF) }
-					)
+					n += 1
+					local entry = occPool[n]
+					if entry == nil then
+						entry = {
+							index = 0,
+							player = nil,
+							pos = ZERO,
+							trusted = false,
+							hold = { p = ZERO, r = cf.r },
+						}
+						occPool[n] = entry
+					end
+					entry.index, entry.player, entry.pos, entry.trusted = i, p, cf.p, trusted
+					local hold = entry.hold
+					hold.p, hold.r = CF.pointTo(cf, holdOffset), cf.r
+					occupied[n] = entry
 				end
 			end
 			if obj.state ~= "carried" then
@@ -609,23 +635,21 @@ function Server.new(): any
 		end
 
 		-- 2/3. blend into a target
-		local target, tilt, stretch, implied = Blend.targetCF(occupied, def)
+		local target, tilt, stretch = Blend.targetCF(occupied, def, implied)
 
 		-- 4. clamp
-		local speeds: { number } = {}
+		table.clear(speeds)
 		local rise = 0
-		for _, entry in occupied do
+		for k, entry in occupied do
 			local facts = world.humanoidFacts(entry.player)
-			table.insert(speeds, if facts ~= nil then facts.walkSpeed else 16)
+			speeds[k] = if facts ~= nil then facts.walkSpeed else 16
 			rise = math.max(rise, if facts ~= nil then facts.jumpVelocity else 50)
 		end
-		local newPos = Clamp.step(obj.target.p, target.p, {
-			speed = Clamp.objSpeed(speeds, cfg.clamp.speedSlack),
-			dt = dt,
-			maxDt = cfg.clamp.maxDtSeconds,
-			riseSpeed = rise * cfg.clamp.riseSlack,
-			fallSpeed = cfg.clamp.maxFallSpeed,
-		})
+		local cp = clampParams
+		cp.speed = Clamp.objSpeed(speeds, cfg.clamp.speedSlack)
+		cp.dt, cp.maxDt = dt, cfg.clamp.maxDtSeconds
+		cp.riseSpeed, cp.fallSpeed = rise * cfg.clamp.riseSlack, cfg.clamp.maxFallSpeed
+		local newPos = Clamp.step(obj.target.p, target.p, cp)
 		local pose = CF.new(newPos, target.r)
 
 		-- grip break: a slot whose implied pivot is too far from the clamped pivot is released
@@ -812,9 +836,11 @@ function Server.new(): any
 		for obj in active do
 			if obj.state == "carried" and obj.dirty then
 				local a = math.clamp((t - obj.tickAt) / cfg.sampleSeconds, 0, 1)
-				world.setCFrame(obj.inst, CF.lerp(obj.prev, obj.target, a))
 				if a >= 1 then
+					world.setCFrame(obj.inst, obj.target) -- the end of the step: the target itself, no lerp
 					obj.dirty = false
+				else
+					world.setCFrame(obj.inst, CF.lerp(obj.prev, obj.target, a))
 				end
 			end
 		end
@@ -1316,6 +1342,7 @@ function Server.new(): any
 	function part.init(c: any)
 		ctx = c
 		cfg = c.config
+		holdOffset = vector.create(cfg.holdOffset[1] or 0, cfg.holdOffset[2] or 0, cfg.holdOffset[3] or 0)
 		for _, name in SIGNALS do
 			signals[name] = c.signals.new(name)
 		end

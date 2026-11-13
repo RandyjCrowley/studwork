@@ -149,6 +149,9 @@ function Server.new(): any
 	local states: { [any]: State } = {}
 	local stateCount = 0
 	local playerList: { any }? = nil
+	-- the states of playerList split by bucket (rebuilt with playerList), so a stagger call walks only its own
+	-- bucket instead of the whole roster
+	local bucketLists: { { State } } = {}
 	local tickN = 0
 	local wasOff = false
 
@@ -1188,19 +1191,23 @@ function Server.new(): any
 		end
 		local cursor = tickN % buckets
 		tickN += 1
-		local list = playerList
-		if list == nil or cursor == 0 then
-			list = world.players()
+		if playerList == nil or cursor == 0 then
+			local list = world.players()
 			playerList = list
+			for b = 1, buckets do
+				table.clear(bucketLists[b])
+			end
+			for i = 1, #list do
+				local st = stateFor(list[i])
+				local bl = bucketLists[st.bucket + 1]
+				bl[#bl + 1] = st
+			end
 		end
 		local now = world.clock()
-		for i = 1, #(list :: { any }) do
-			local player = (list :: { any })[i]
-			local st = states[player]
-			if st == nil then
-				st = stateFor(player)
-			end
-			if st.bucket == cursor then
+		local bl = bucketLists[cursor + 1]
+		for i = 1, #bl do
+			local st = bl[i]
+			if states[st.player] == st then -- not removed by a handler earlier in this call
 				if not st.hooked then
 					attach(st)
 				end
@@ -1345,6 +1352,10 @@ function Server.new(): any
 		cfg = ctx.config
 		minDt = cfg.minSampleFraction / cfg.sampleHz
 		buckets = cfg.staggerBuckets
+		table.clear(bucketLists)
+		for b = 1, buckets do
+			bucketLists[b] = {}
+		end
 		groundSize = vector.create(cfg.groundCast.footprintStuds, 0.2, cfg.groundCast.footprintStuds)
 		groundDir = vector.create(0, -cfg.groundCast.lengthStuds, 0)
 		for _, name in SIGNALS do

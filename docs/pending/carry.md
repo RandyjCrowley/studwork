@@ -339,6 +339,28 @@ the fallback entry from carry.md "Engine facts Phase 1 must verify in Studio", i
 entry here with both numbers and the cadence knobs: `wallSweep.everySamples`, `groundCast.skipStuds`,
 `motionHz`, `sampleHz`.)
 
+### Perf fix 1 (carry perf fixer)
+
+The KITS-ALL+carry variant still misses 1.128 ms after the allocation pass (measured: about 3.1 ms of
+Carry + Movement Luau per bench tick, against 0.188 ms of headroom). Paste as a known issue:
+
+```markdown
+### Carry and Movement cost more than the 20% tick budget at the default cadence (v1.8.0)
+
+With 50 players sampled by Movement and 12 objects carried by 4 players each, the two modules add
+about 3.1 ms of Luau per second of game time in `tools/bench` (variant KITS-ALL+carry, net of the
+fake world), against the 0.19 ms the budget leaves; engine casts and CFrame writes come on top. Most
+of it is Movement's checks (about 3 µs per player sample, 500 samples per second at `sampleHz = 10`)
+and Carry's logic step (about 12 µs per carried object at 10 Hz). The cost scales with these knobs,
+largest effect first: `sampleHz` (linear in samples), `wallSweep.everySamples`,
+`groundCast.skipStuds`, `motionHz`. `staggerBuckets` only spreads the samples across frames; it
+doesn't change the total.
+
+The shared ticker creates a coroutine for every `onTick` call (about 0.4 µs and 1.2 KB each, about
+0.05 ms per second at the kit's 100 calls per second). A non-yielding fast path in the ticker, or a
+fixed-timestep lifecycle primitive, would remove that, but it is a small part of the total.
+```
+
 ---
 
 ## `docs/manual-qa.md`
