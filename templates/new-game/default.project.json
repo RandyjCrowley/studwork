@@ -43,6 +43,18 @@
             "$path": "../../packages/kits/engagement/Badges/client"
           }
         },
+        "Codes": {
+          "$className": "Folder",
+          "module": {
+            "$path": "../../packages/kits/player/Codes/module.luau"
+          },
+          "client": {
+            "$path": "../../packages/kits/player/Codes/client"
+          },
+          "shared": {
+            "$path": "../../packages/kits/player/Codes/shared"
+          }
+        },
         "Economy": {
           "$className": "Folder",
           "module": {
@@ -136,6 +148,18 @@
             "$path": "../../packages/kits/economy/Rebirth/client"
           }
         },
+        "Settings": {
+          "$className": "Folder",
+          "module": {
+            "$path": "../../packages/kits/player/Settings/module.luau"
+          },
+          "client": {
+            "$path": "../../packages/kits/player/Settings/client"
+          },
+          "shared": {
+            "$path": "../../packages/kits/player/Settings/shared"
+          }
+        },
         "Streak": {
           "$className": "Folder",
           "module": {
@@ -174,6 +198,9 @@
         "Badges": {
           "$path": "../../packages/kits/engagement/Badges/server"
         },
+        "Codes": {
+          "$path": "../../packages/kits/player/Codes/server"
+        },
         "Economy": {
           "$path": "../../packages/kits/economy/Economy/server"
         },
@@ -206,6 +233,9 @@
         },
         "Rebirth": {
           "$path": "../../packages/kits/economy/Rebirth/server"
+        },
+        "Settings": {
+          "$path": "../../packages/kits/player/Settings/server"
         },
         "Streak": {
           "$path": "../../packages/kits/engagement/Streak/server"
