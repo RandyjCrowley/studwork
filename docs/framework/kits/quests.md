@@ -14,7 +14,9 @@ Code: `packages/kits/quests/Quests/` and `packages/kits/quests/Goals/` (`module.
 `ServerScriptService.Modules.<Name>`, generated into every project by `tools/sync-projects`). Added in
 v1.8.0. Both declare `framework = "^1.7.0"`. Each works without the other: Goals needs no Quests (game
 calls and source thresholds), and Quests needs none of Economy, Inventory, Rarity, Rebirth, Streak or
-Leaderboards unless its config references them. Entries marked **(contract)** belong in
+Leaderboards unless its config references them. **Both boot with no config at all** and then do
+nothing (no quests, no chain): `tools/new-game` and `tools/adopt --init` list every kit module by
+default, with no `Quests` or `Goals` config section. Entries marked **(contract)** belong in
 [kit-contract.md](../kit-contract.md).
 
 ```lua
@@ -75,18 +77,18 @@ Goals = { chain = {
 | `flag` | none | a feature flag ([environments](environments.md)); while off nothing is progressed, claimed, rotated or written, every call refuses with `"disabled"`, and the replicated board is empty. An undeclared flag is a boot error |
 | `quests` | `{}` | `{ [questId] = Quest }` (below). `questId` matches `^[%w_]{1,32}$` |
 | `chains` | `{}` | `{ [chainId] = { questId, ... } }`: ordered story steps; each step is a quest of kind `"chain"`. `chainId` matches `^[%w_]{1,32}$` |
-| `daily` | `{ count = 3, rerollsPerSlot = 1 }` | `count` 0..6 daily quests dealt per player per day from the `daily` pool; `rerollsPerSlot` 0..3 free rerolls per slot per day (0 turns rerolls off) |
+| `daily` | `{ count = 3, rerollsPerSlot = 1 }` | `count` 0..6 daily quests dealt per player per day from the `daily` pool (fewer when the player's eligible pool is smaller; an empty pool deals nothing); `rerollsPerSlot` 0..3 free rerolls per slot per day (0 turns rerolls off) |
 | `weekly` | `{ count = 2, rerollsPerSlot = 0 }` | the same for the week |
 | `poolVersion` | `1` | integer >= 1, part of the deal seed. Bump it when you change a pool and want periods not yet dealt to use a fresh deal; a set already dealt and saved is never re-dealt |
-| `utcOffsetHours` | `0` | the time zone days and weeks are counted in, -14..14 (the framework's convention, as in Streak and Leaderboards). The reset is local midnight there, for every player at once: `-5` resets at 05:00 UTC |
+| `utcOffsetHours` | `0` | the time zone days and weeks are counted in, -14..14 (the framework's convention, as in Streak and Leaderboards). The reset is local midnight there, for every player at once: `-5` resets at 05:00 UTC. It is a fixed offset: where your audience observes daylight saving time, the reset moves by an hour of local time twice a year |
 | `weekStartsOn` | `"monday"` | `"monday"` or `"sunday"` |
 | `autoClaim` | `false` | claim automatically when a quest completes (per quest: `Quest.autoClaim`). Off by default: the claim moment is the reward, and it brings the player to the board |
-| `waitingMax` | `6` | 0..12: completed but unclaimed daily and weekly quests kept, claimable, after their period ends (oldest dropped first) |
+| `waitingMax` | `6` | 0..12: completed but unclaimed daily, weekly and event quests kept, claimable, after their period or event window ends (oldest dropped first) |
 | `pinMax` | `3` | 0..5 quests a player can pin to the HUD tracker |
 | `foldSeconds` | `30` | 5..120: pending progress joins the save at least this often per player (staggered), see [Batching](#batching-progress) |
 | `replicateSeconds` | `1` | 0.25..5: the shortest interval between two live-progress sends to one player |
 | `sourcePollSeconds` | `5` | 1..60: how often a registered source without a `changed` signal is re-read, only for players with an active objective on it |
-| `rotatePerTick` | `10` | 1..100: players moved to a new period per framework tick after a reset (spreads the work) |
+| `rotatePerTick` | `10` | 1..100: players moved to a new period per framework tick after a reset (spreads the work; `progress` never deals, see [Periods](#periods-the-deal-and-rerolls)) |
 | `maxAmount` | `1000000` | the largest `amount` one `progress` call accepts |
 
 **Quest** (`quests[questId]`):
@@ -118,6 +120,8 @@ Goals = { chain = {
 | `"ack"` | `key` | the client sends `ackQuest(key)` (rate-limited) while the quest is active |
 
 `target` is an integer 1..1e9. `label` (optional, any kind) is a string key for the objective's line.
+Set it: without one the line shows the raw config key or source name (`"crateOpened"`), which is
+only a placeholder.
 
 **Built-in sources** (each needs its module enabled; a quest naming one whose module is off is a
 boot error naming the quest and the module to add):
@@ -142,13 +146,24 @@ game just uses counters (`progress`).
 |---|---|---|---|
 | `"currency"` | `amount` (integer >= 1), `currency?` | `ctx.depsTx[Economy].grant(tx, amount, "Quests:<questId>", currency)` | Economy |
 | `"item"` | `item`, `count?` (1..10) | `ctx.depsTx[Inventory].add(tx, item, { source = "Quests:<questId>" })` per copy | Inventory |
-| `"roll"` | `table` | `ctx.depsTx[Rarity].roll(tx, table, nil, { grant = true, reason = "Quests:<questId>" })`: a **free** roll at luck 1 through Compliance, from a table whose odds Rarity already discloses (`extra.odds`); the board shows an Odds button for it | Rarity + Inventory |
+| `"roll"` | `table` | `ctx.depsTx[Rarity].roll(tx, table, 1, { grant = true, reason = "Quests:<questId>" })`: a **free** roll at luck **exactly 1** (passed explicitly, never the player's session luck) through Compliance, from a free table (boot validation); its odds are **disclosed by Quests itself** (`extra.questOdds`, below) and every roll reward chip on the board has an Odds button | Rarity + Inventory |
 | `"custom"` | `handler`, `params?` | the game's `registerReward(handler, fn)` handler, called as `fn(tx, player, params, questId)` | the registration |
 
-A reward with no Robux or paid currency in it can't become a paid random item: the claim tx is not
-a purchase and spends nothing, so Compliance treats the roll as free and the paid-random rules
-(`ArePaidRandomItemsRestricted`, luck disclosure) don't apply to it. A custom handler that spends a
-paid currency is refused by Economy as everywhere else.
+**Roll rewards: disclosed, luck 1, never paid.**
+
+- **Disclosed:** at start Quests reads `Rarity.getOddsDetail(table, nil, 1)` (Rarity's public API)
+  for every table a `roll` reward names and replicates those details to every player as
+  `extra.questOdds` (`ctx.replicate.setAll`). The board's Odds button opens the UI kit's Odds
+  screen with that detail, so the odds a player sees are exactly the odds the claim rolls at,
+  whatever the table's own `luckDisclosed`/`cost` flags and whatever the player's session luck.
+- **Luck exactly 1:** the claim passes `luck = 1`; Rarity's `nil` would mean the player's session
+  luck, which the disclosed odds wouldn't match.
+- **Never paid:** a table whose detail says `paid = true` (a `paid = true` table, or a `cost` in a
+  `compliance.paidCurrencies` currency) is a boot error: Rarity would treat a roll on it as paid
+  even outside a purchase (restricted players would get `"restricted"` and could never claim).
+  The claim tx is not a purchase and spends nothing, so Compliance treats the roll as free, and the
+  paid-random and luck guardrails stay in force for every other roll. A custom handler that spends a
+  paid currency is refused by Economy as everywhere else.
 
 ### Config validation (at boot)
 
@@ -160,18 +175,24 @@ problem fails the boot (closed, like every boot error):
 - a `source` that is neither built in nor registered, a built-in whose module isn't enabled, a
   `threshold` on an add source or a `source` objective on a value source, a missing `params.item` /
   `params.board`;
-- a reward `handler` nobody registered; an `item` that `Items.get` doesn't know; a `roll` table that
-  `Rarity.getOdds` doesn't know; a reward module that isn't enabled;
+- a reward `handler` nobody registered; an `item` that `Items.get` doesn't know; a `roll` table for
+  which `Rarity.getOddsDetail(table, nil, 1)` is nil (unknown; `getOdds` is not used: it returns
+  `{}` for an unknown id) or whose detail has `paid = true`; a reward module that isn't enabled;
 - a quest whose objectives are all `ack` (an acknowledge can't complete a quest on its own);
   `autoClaim = true` on a quest with an `ack` objective;
 - chains: a step id that isn't a quest (dangling), a step whose kind isn't `"chain"`, a `"chain"`
   quest in no chain or in two, an empty chain, a step listed twice;
 - `requires`: an unknown quest id, a quest requiring itself, a requirement cycle, `rebirths` without
   Rebirth, `items` without Inventory or with an unknown item;
-- `weight` not finite or <= 0; `daily.count` (`weekly.count`) larger than the number of
-  non-retired quests of that kind; `cap` out of range; an `event` quest whose id isn't in
-  `GameConfig.events` (`ctx.gameConfig.events`);
+- `weight` not finite or <= 0; `daily.count` (`weekly.count`) larger than a **non-empty** pool of
+  non-retired quests of that kind (an empty pool is not an error: that kind just deals nothing, so
+  the defaults `count = 3` / `2` with `quests = {}` boot); `cap` out of range; an `event` quest whose
+  id isn't in `GameConfig.events` (`ctx.gameConfig.events`);
 - schema errors (types, ranges) come from the framework's config check as usual.
+
+With no config at all (every default) validation passes and Quests is idle: no deal, an empty board,
+no HUD button dot. A spec boots `modules = { Quests, Goals }` with no config, and both next to every
+other kit module at its defaults (what `tools/adopt --init` writes).
 
 ## Periods, the deal and rerolls
 
@@ -187,13 +208,32 @@ endsAt = (periodId + days) * 86400 - utcOffsetHours * 3600       -- days = 1 or 
 There is one boundary per game, not one per player: a client's clock is never asked (it could be
 set to anything), and the same boundary on every server makes a server hop change nothing.
 
-**The deal** (`daily` and `weekly`). When a player's saved period id differs from the current one
-(on load, on any call, or on the tick after a reset), the period's set is dealt in one transaction:
+**Periods only move forward.** Servers' clocks differ by a few seconds. A player's saved period id
+(and every saved period or window key: `prog.p`, `waiting.p`) is only ever replaced by a **larger**
+one. When the server's current id is greater than the saved one, the new period is dealt. When the
+saved id is **ahead** of this server's clock (the player came from a server a few seconds ahead,
+across the boundary), the saved set stays the current set: nothing is re-dealt, its claims stand,
+and the next deal waits until this server's clock reaches a larger id. So a hop across the boundary
+can't re-deal yesterday's set and claim it twice. The same `>` rule resets a repeatable's per-period
+claim count and opens a new event window.
+
+**The deal** (`daily` and `weekly`). When the current period id is greater than the player's saved
+one, the period's set is dealt in one transaction. That happens in exactly these places: the
+player's first tx on load (`onPlayerLoaded`, together with the config pruning in [Save
+data](#save-data)), the rotation tick after a reset (`rotatePerTick` players per tick), and at the
+start of `claim`, `reroll`, `grant` and `pin` (inside their own tx). `progress`, `active` and
+`state` never deal and never write: until a player's rotation, `active`/`state` show the saved set
+(its quests still complete and claimable; they move to `waiting` at the deal), and `progress` drops
+increments for that player's slot quests of the ended period (a cheap `savedId < currentId` check;
+other kinds are unaffected). The fold also drops pending progress of a slot quest whose set has
+ended (`now >= endsAt`), so nothing completes after its period.
 
 1. Completed-but-unclaimed quests of the old period move to `waiting` (at most `waitingMax`, oldest
-   dropped). Pending progress for the old quests is dropped (completions are never pending, see below).
-2. The **eligible pool** = quests of that kind, not `retired`, with `requires` met, sorted by id.
-3. For slot `s = 1..count`: draw from the pool minus the quests already dealt this period, with
+   dropped). Pending progress for the old quests is dropped.
+2. The **eligible pool** = quests of that kind, not `retired`, with `requires` met, sorted by id. It
+   is snapshotted into `seen` (every eligible id a key, `false` until dealt or shown).
+3. For slot `s = 1..min(count, #pool)`: draw from the pool minus the quests already dealt this
+   period, with
    `seed = fnv1a32(userId .. "|" .. kind .. "|" .. periodId .. "|" .. poolVersion .. "|" .. s .. "|" .. 0)`.
 
 The draw: `x = seed` (or `0x9E3779B9` if 0); `x = xorshift32(x)` (`x ^= x << 13; x ^= x >> 17; x ^= x << 5`,
@@ -206,14 +246,17 @@ values, so every server, the harness and the sim deal the same set.
 The dealt set is **saved**, and a saved set for the current period is never re-dealt: a rejoin or a
 server hop shows the same quests with the same progress. The seed only matters when there is no
 saved set yet (a new period, or a save from before the period that was rolled back by a crash): it
-then deals the same set again. A quest removed from config is dropped from the slot on load and the
-slot is refilled with the same seed formula (`rerollIndex` unchanged), so the refill is
-deterministic too.
+then deals the same set again. A quest removed from config is dropped from its slot in the load tx
+and the slot is refilled with the same seed formula (`rerollIndex` unchanged), so the refill is
+deterministic too, **only when the slot isn't claimed** (`s < 2`). A claimed slot whose quest was
+removed stays as a claimed placeholder until the period ends (it isn't shown), so a removal can't
+hand the player a second claim in that slot.
 
 **Rerolls.** `reroll(player, kind, slot)` replaces an active, not-yet-complete slot quest. The new
-quest is drawn with `rerollIndex = n` (the slot's n-th reroll this period) from the eligible pool
-minus every quest dealt or shown this period (`seen`), so a reroll can't bring back a quest the
-player rerolled away. Each slot has `rerollsPerSlot` free rerolls per period; the count is saved
+quest is drawn with `rerollIndex = n` (the slot's n-th reroll this period) from the pool snapshotted
+at the deal: the `seen` entries still `false` (eligible then, never dealt or shown this period) that
+are still configured and not retired. `requires` aren't re-checked, so a player can't steer a reroll
+by changing what they own; and a reroll can't bring back a quest the player rerolled away. Each slot has `rerollsPerSlot` free rerolls per period; the count is saved
 with the set. Because the result is a function of (user, period, slot, n), a rejoin, a server hop
 or a crash that rolls the save back can't give a different reroll result or a free extra one.
 Progress on the replaced quest is discarded. An empty remaining pool refuses with `"pool_empty"`.
@@ -223,21 +266,35 @@ Claiming step k activates step k+1 in the same transaction. **oneTime** quests a
 moment they unlock (or `grant`) until claimed. **repeatable** quests reset their progress after each
 claim and refuse with `"cap_reached"` after `cap` claims in the current `period`. **event** quests
 are active while `ctx.events.isActive(event)`; their progress and claim belong to the event's
-window (below) and reset with the next window.
+window (below) and reset with the next (larger) window key. An event quest that is complete but
+unclaimed when its window ends moves to `waiting` (`k = "event"`, `p` = the window key), like daily
+and weekly quests.
 
 **Event quests** read only the framework's public surface: `ctx.events.isActive(id)`,
 `ctx.signals.framework.EventStarted` / `EventEnded` (the `EventContext` with `id`, `startedAt`,
 `endsAt`) and `ctx.gameConfig.events`. Quests never calls `ctx.events.schedule` (one handler per event
-belongs to the game). The window key is `startedAt` for an event with a `schedule` (derived from the
-clock, so every server agrees), and `"d" .. day(startedAt)` for an event that is only ever triggered
-by hand (servers start those at different times), so a server hop during a hand-triggered event
-can't open a second claim the same day.
+belongs to the game). The window key is a number of unix seconds: `startedAt` for an event with a
+`schedule` (derived from the clock, so every server agrees), and the start of `startedAt`'s UTC day
+(`floor(startedAt / 86400) * 86400`) for an event that is only ever triggered by hand (servers start
+those at different times), so a server hop during a hand-triggered event can't open a second claim
+the same day. By design, a second hand trigger on the same UTC day doesn't reopen a quest claimed in
+the first.
 
 ## API (server)
 
 All functions return immediately (nothing yields). A refused call returns `(false, reason)`, never
-errors, except programming errors (a non-player, a non-string id), which error with the function
-name.
+errors, except programming errors (a non-player, a non-string id, see below), which error with the
+function name.
+
+**Calling from inside a transaction.** The framework allows one `ctx.tx` at a time and errors on a
+nested one, which would discard the caller's tx. So:
+
+- `progress` is **safe anywhere**, including inside your own tx, a Mail `claimFn`, a Rebirth reset
+  step or a `registerReward` handler: it only adds to memory and never opens a tx (a completing
+  increment is folded on the next tick, see [Batching](#batching-progress)).
+- `claim`, `reroll`, `grant` and `pin` open their own tx. Calling one while a tx is open is a
+  programming error (the framework's nested-tx error). From inside your tx, defer it:
+  `tx.after(function() Quests.grant(player, "findTheCat") end)`.
 
 - `progress(player, key: string, amount: number?) -> boolean` **(contract)**: adds `amount`
   (default 1; finite, > 0, <= `maxAmount`, floored to an integer >= 1) to every active `counter`
@@ -250,7 +307,10 @@ name.
   `"not_complete"`, `"claimed"` (already claimed in this period, window or ever for oneTime/chain),
   `"cap_reached"`, `"inventory_full"`, `"reward_failed"` (a grant returned false: unknown currency,
   item refused, roll refused). A refused claim changes nothing. Waiting quests (`waiting`) are claimed
-  by the same call.
+  by the same call. When the same id is both in the current period and in `waiting` (dealt again),
+  `claim` takes the **first complete, unclaimed instance** in this order: the current period's (or
+  the active one), then `waiting` oldest first; a second call claims the next one. `state` reports
+  the current instance.
 - `reroll(player, kind: "daily" | "weekly", slot: number) -> (boolean, string)` **(contract)**: the new
   quest id, or a reason: `"disabled"`, `"not_loaded"`, `"bad_kind"`, `"bad_slot"`, `"no_rerolls"`,
   `"slot_done"` (the slot's quest is complete or claimed), `"pool_empty"`.
@@ -336,6 +396,20 @@ A claim is one `ctx.tx(player, fn)`:
 4. any refusal or error inside discards the whole working copy (nothing granted, nothing recorded);
    `tx.after` fires `Claimed`, the funnel step and the replication update.
 
+**How a refusal aborts.** A refusal is never an `error()` (the framework re-raises it with a logged
+traceback). The claim function sets the reason in an upvalue, calls `tx.retryLater()` (which
+discards the working copy; `ctx.tx` returns `(false, nil)`) and returns; `claim` returns
+`(false, reason)`. Checks run before any grant:
+
+- **capacity:** with item rewards, `ctx.depsTx[Inventory].count(tx) + n > Inventory.cap(player)`
+  (`n` = item copies plus roll rewards) refuses with `"inventory_full"` (`txApi.add` alone returns
+  nil for unknown, full and bad meta alike, so it can't tell them apart);
+- a currency or item grant that returns false/nil: `"reward_failed"`; a roll that returns nil:
+  `"inventory_full"` when Rarity's `info.reason` is a capacity refusal, else `"reward_failed"`.
+
+Only a custom handler can raise: `claim` calls `pcall(ctx.tx, player, fn)`, so a handler error
+discards the whole tx, is logged once with the quest id, and returns `(false, "reward_failed")`.
+
 The tx doesn't yield, and one tx per player runs at a time, so:
 
 | Case | Why it grants once |
@@ -359,14 +433,16 @@ objective) }` over the active quests (rebuilt on deal, claim, reroll, grant and 
   section in one `ctx.data.update` per player every `foldSeconds`, on the player's own staggered phase
   (`userId % foldSeconds`), plus before any claim, reroll or deal (inside that tx), on leave
   (`onPlayerRemoving`, before the final save) and on shutdown.
-- An increment that **completes** an objective is folded at once in a tx (with the rest of the
-  quest's pending progress), so a completion is never pending: the save has it as soon as the
-  framework next saves, and `Completed` (and `autoClaim`) follow the commit.
+- An increment that **completes** an objective is still only added to memory (so `progress` is
+  safe inside any tx) and flags the player. Quests' 1-second `onTick` folds every flagged player's
+  pending progress in one tx per player on the next tick (at most one tx per player per tick), so a
+  completion is pending for at most about a second: the save has it as soon as the framework next
+  saves, and `Completed` (and `autoClaim`, in its own claim tx right after) follow that commit.
 - The live values go to the client through `extra.prog` at most every `replicateSeconds`.
 - **What a crash loses:** at most `foldSeconds` of non-completing increments, like the rest of the
   session since the last autosave. Never a completion that was committed, never a claim.
 - Value sources are re-read only for players with an active objective on that source, on the
-  source's signal or poll; a threshold that is met is a completion (folded at once).
+  source's signal or poll; a threshold that is met is a completion (flagged, folded on the next tick).
 
 ## Save data
 
@@ -375,25 +451,35 @@ Section `quests`, version 1, **not replicated** (`replicate = false`; the client
 ```lua
 {
 	day  = { id = -1, slots = {}, seen = {} }, -- slots[i] = { q = questId, n = { numbers }, s = 0|1|2, r = rerollsUsed }
-	week = { id = -1, slots = {}, seen = {} }, -- s: 0 active, 1 complete, 2 claimed; seen = { [questId] = true } this period
-	prog  = {}, -- [questId] = { n = { numbers }, s = 0|1|2, p = periodId | windowKey?, k = claimsThisPeriod? } (chain, oneTime, repeatable, event)
-	done  = {}, -- [questId] = claimedAt (oneTime and chain steps; read by `requires.quests`)
-	waiting = {}, -- { { q = questId, k = "daily"|"weekly", p = periodId } }, at most waitingMax
+	week = { id = -1, slots = {}, seen = {} }, -- s: 0 active, 1 complete, 2 claimed; seen = { [questId] = boolean }: the pool at the deal, true = dealt or shown
+	prog  = {}, -- [questId] = { n = { numbers }, s = 0|1|2, p = periodId | windowKey?, k = claimsThisPeriod? } (chain, oneTime, repeatable, event); p is a number
+	done  = {}, -- [questId] = claimedAt (oneTime and chain steps; read by `requires.quests`); never pruned
+	waiting = {}, -- { { q = questId, k = "daily"|"weekly"|"event", p = periodId | windowKey } }, at most waitingMax
 	pins  = {}, -- { questId }, at most pinMax
 	granted = {}, -- [questId] = true (offer = "grant" quests the game activated, until claimed)
 }
 ```
 
-- **Removed ids are dropped, never crash a load.** `data.sanitize` (after migrations, every load)
-  drops from every map and list any quest id the config no longer has, drops `prog` entries of quests
-  that changed kind, clamps `waiting` and `pins` to their limits, and drops objective values beyond a
-  quest's current objective count (missing ones start at 0). A slot whose quest was removed is
-  refilled deterministically on the next access. Removing a quest needs no migration;
-  `tools/make-migration` is for future shape changes (`data.version` 2+).
+- **Removed ids are dropped, never crash a load,** in two steps (the framework's `data.sanitize`
+  is `fn(section) -> section` with no config, and an error in it fails the load and kicks):
+  1. `data.sanitize` (after migrations, every load) does **config-free shape repair only** and never
+     errors: wrong types are reset to the default, malformed entries are dropped, and lists are cut at
+     the hard maxima (`slots` 6, objective values 4, `waiting` 12, `pins` 5).
+  2. The **config pruning** runs in Quests' `onPlayerLoaded`, as the player's first tx (together with
+     the deal): it drops every quest id the config no longer has from `slots` (refilled only when
+     `s < 2`, above), `prog`, `waiting`, `pins` and `granted`; drops `prog` entries of quests that
+     changed kind; clamps `waiting` to `waitingMax` and `pins` to `pinMax`; and cuts or pads objective
+     values to each quest's current objective count (missing ones start at 0). Until it has run,
+     every reader treats an unknown id as absent.
+  `done` is **never pruned**: it is the claim ledger, so a oneTime or chain id removed and re-added
+  later can't be claimed a second time (retiring is still the clean way to stop offering one).
+  Removing a quest needs no migration; `tools/make-migration` is for future shape changes
+  (`data.version` 2+).
 - **Bounded over months:** `day`/`week` hold only the current period (the deal replaces them);
-  `seen` is at most the pool size; `prog`, `done` and `granted` hold at most one entry per configured
-  quest; `waiting` <= 12, `pins` <= 5. Nothing grows per day or per claim. Worst case with 60 configured
-  quests of 4 objectives each is about 6 KB of the 4 MB save.
+  `seen` is at most the pool size; `prog` and `granted` hold at most one entry per configured quest
+  and `done` one per oneTime/chain id ever configured; `waiting` <= 12, `pins` <= 5. Nothing grows
+  per day or per claim. Worst case with 60 configured quests of 4 objectives each is about 6 KB of
+  the 4 MB save.
 
 ## Replication
 
@@ -407,7 +493,10 @@ Section `quests`, version 1, **not replicated** (`replicate = false`; the client
   progress, coalesced to at most one send per `replicateSeconds`. Only quests that changed get a new
   table (the others keep their identity), so the framework's diff touches one small array per
   progressed quest.
-- While the flag is off both are `{}`.
+- `extra.questOdds` **(contract)**: `{ [tableId] = OddsDetail }`, the same for every player
+  (`ctx.replicate.setAll`, once at start): `Rarity.getOddsDetail(tableId, nil, 1)` for every table a
+  `roll` reward names. Empty when no quest has a roll reward.
+- While the flag is off `board` and `prog` are `{}`.
 
 So 50 players with 10 active quests progressed every tick cost: one table add per `progress` call, at
 most one `extra.prog` send per player per second, and one fold tx per player per `foldSeconds`.
@@ -424,8 +513,8 @@ most one `extra.prog` send per player per second, and one fold tx per player per
 - **Quest board** (screen `"Quests"`, `UI.registerScreen`, registered at start unless the game
   registered its own first): a `UI.Modal` with tabs Daily / Weekly / Story (and Event while an event
   quest is active; Rewards waiting when `waiting` isn't empty). A row: title, objective lines with
-  `value/target` bars, reward chips (an Odds button opens the UI kit's Odds screen for a `roll`
-  reward), Claim (complete), Reroll with the free count (daily slots), pin toggle, and "Resets in
+  `value/target` bars, reward chips (every `roll` reward chip shows an Odds button, always visible,
+  that opens the UI kit's Odds screen with `detail = extra.questOdds[table]`), Claim (complete), Reroll with the free count (daily slots), pin toggle, and "Resets in
   h:mm" (from `endsAt` and server time). Opened only by the player (the HUD button
   `"Quests.button"` or the game calling `open`); never opened automatically.
 - **HUD tracker** (widget `"Quests.tracker"`, slot `right`, order 5): up to `pinMax` pinned quests,
@@ -463,8 +552,12 @@ config `Quests.quest.<id>` = the id. A game rewords any of them in `GameConfig.s
   claim-race sim.
 - **Client can't progress:** no action adds progress; `ackQuest` only completes `ack` objectives,
   is rate-limited, and boot validation refuses ack-only quests and auto-claim with acks.
-- **Random rewards:** only through Rarity's `txApi.roll` (Compliance underneath), at luck 1, from a
-  disclosed table; the paid-random and luck guardrails stay in force for every other roll.
+- **Random rewards:** only through Rarity's `txApi.roll` (Compliance underneath), at luck exactly 1
+  (passed explicitly), from a free table (a paid one is a boot error), with its luck-1 odds disclosed
+  by Quests (`extra.questOdds`, the board's Odds button); the paid-random and luck guardrails stay
+  in force for every other roll.
+- **Nested transactions:** `progress` and `Goals.complete` never open a tx synchronously, so a game
+  can call them from inside its own tx.
 - **No Robux:** no `ctx.shop`, no `purchaseOps`, no paid-currency spend.
 - `special`: only `ctx`, the `StudWork` facade, the UI kit and other modules' public APIs.
 - `strings`: every label is a key with an English default; `textfilter`: no client string reaches
@@ -488,8 +581,11 @@ config `Quests.quest.<id>` = the id. A game rewords any of them in `GameConfig.s
 | A custom reward handler errors | the claim tx is discarded; `(false, "reward_failed")`; the error is logged with the quest id |
 | A save fails | the framework retries; claim and grant stay together in the session |
 | Crash | up to `foldSeconds` of non-completing progress is lost; completions and claims since the last save are lost together with their grants |
-| Reset while playing | the tick after the boundary deals new sets to `rotatePerTick` players per tick; any call first deals for that player |
-| A quest removed from config | dropped on load; its slot refilled deterministically |
+| Reset while playing | the tick after the boundary deals new sets to `rotatePerTick` players per tick; `claim`/`reroll`/`grant`/`pin` deal first for that player; `progress` drops increments to the ended period's slot quests until the player's rotation |
+| Servers' clocks differ across the boundary | periods only move forward: a set saved by a server that is ahead stays current on one that is behind; nothing is re-dealt or claimable twice |
+| A quest removed from config | pruned in the load tx; its slot refilled deterministically unless already claimed; its `done` entry kept |
+| A game calls `progress` inside its own tx | fine: it only writes memory; a completion folds on the next tick |
+| A game calls `claim`/`reroll`/`grant`/`pin` inside its own tx | the framework's nested-tx error (a programming error); use `tx.after` |
 | A source's module disabled later | boot error naming the quest (fix the config or re-enable the module) |
 | Flag off | nothing moves; calls refuse `"disabled"`; the board is empty |
 
@@ -505,7 +601,7 @@ config `Quests.quest.<id>` = the id. A game rewords any of them in `GameConfig.s
 | `chain` | `{}` | the first-session chain: an ordered list of Goal (below), at most 20 |
 | `chainVersion` | `1` | integer >= 1; bump when you change the chain, so saves made with the old one are re-checked (below) |
 | `skippable` | `true` | the player may hide goals (`skipGoals` action / a settings toggle) |
-| `nextSeconds` | `5` | 1..60: how often the "what's next" provider is re-evaluated for a player past the chain (also on every relevant signal) |
+| `nextSeconds` | `5` | 1..60: the provider runs at most once per `nextSeconds` per player past the chain. Relevant signals (`CurrencyChanged` fires on every income tick) only mark the player dirty; a timer wheel re-runs the provider for dirty players when their slot comes up (no per-tick loop over idle players) |
 | `sourcePollSeconds` | `5` | 1..60: polling for registered sources without a `changed` signal |
 | `pointer` | `{ beam = true, edgeArrow = true, updateSeconds = 0.1, nearStuds = 8, maxStuds = 2000 }` | client: draw the beam / the edge arrow; the shortest interval between two pointer updates (0.05..1); hide the beam within `nearStuds` of the target; hide everything beyond `maxStuds` |
 
@@ -514,8 +610,8 @@ config `Quests.quest.<id>` = the id. A game rewords any of them in `GameConfig.s
 | Field | Default | Meaning |
 |---|---|---|
 | `id` | required | `^[%w_]{1,32}$`, unique in the chain |
-| `text` | `"Goals.goal.<id>"` | the pill's string key (English default = the id) |
-| `check` | required | one of: `{ quest = id, on = "complete" \| "claimed" }` (default `"complete"`; needs Quests), `{ quest = id, objective = n }` (that objective reached its target; needs Quests), `{ source = name, atLeast = number, params? }` (a value source: `currency`, `rebirths`, `streakDay`, `itemOwned` built in, or registered), `{ call = true }` (the game calls `Goals.complete`), `{ ack = true }` (the client sends `ackGoal(id)`: "open the shop") |
+| `text` | `"Goals.goal.<id>"` | the pill's string key (English default = the id; set the wording in `GameConfig.strings`) |
+| `check` | required | one of: `{ quest = id, on = "complete" \| "claimed" }` (default `"complete"`; needs Quests), `{ quest = id, objective = n }` (that objective reached its target; needs Quests), `{ source = name, atLeast = number, params? }` (a value source: `currency`, `rebirths`, `streakDay`, `itemOwned` built in, or registered), `{ call = true }` (the game calls `Goals.complete`), `{ ack = true }` (the client sends `ackGoal(id)` while it is the current goal: "open the shop") |
 | `target` | none | the world target: `{ tag = "<CollectionService tag>" }` (the nearest tagged instance to the character), `{ path = "Workspace.Map.Shop" }` (resolved with `FindFirstChild` from the root), `{ position = { x, y, z } }`, or `{ picker = "<name>" }` (a client function registered with `registerPicker`, e.g. "the nearest open crate") |
 | `fallback` | none | `{ x, y, z }`: where to point when the target isn't streamed in and was never seen on this client |
 | `widget` | none | a HUD widget id (`"Economy.currency"`): the pill shows a chevron toward that widget's slot (from `UI.widgets()`); no world beam unless `target` is set too |
@@ -537,7 +633,14 @@ more than 20 goals.
 - Checks are evaluated on the signals that can change them (Quests `Completed`/`Claimed`/
   `Progressed`, Economy `CurrencyChanged`, Rebirth `Rebirthed`, Streak `StreakAdvanced`, Inventory
   `ItemAdded`/`ItemRemoved`, a registered source's `changed`), on load, and by polling for registered
-  sources without a signal, for not-done goals only. Each change is one `ctx.data.update`.
+  sources without a signal, for not-done goals only. A signal only marks the player dirty; dirty
+  players are checked on Goals' next 1-second tick, at most once per player per tick (so an income
+  tick's `CurrencyChanged` costs a flag, not a check). Each change is one `ctx.data.update`.
+- **Returning players don't get a tutorial.** A `goals` section is new when its `v` is 0 (the
+  default). On that first load, a player with `ctx.framework.sessions(player) > 1` (they played
+  before the game added Goals) starts finished: `fin = true`, no funnel steps, no `ChainDone`; only
+  the `setNext` provider applies. A new player (`sessions == 1`) starts the chain. Either way `v`
+  becomes `chainVersion`.
 - When the last goal is done: `fin = true`, `ChainDone` fires once, and the pointer hands over to the
   `setNext` provider; with no provider (or when it returns nil) the pill and pointer hide.
 - **The chain changing between versions:** on load, when the saved `v` differs from `chainVersion`,
@@ -554,13 +657,17 @@ more than 20 goals.
   target: Target?, widget: string?, isNext: boolean, hidden: boolean }` (`isNext` = it came from
   `setNext`; `id` is nil then).
 - `complete(player, goalId) -> (boolean, string?)` **(contract)**: marks a goal done (any check
-  kind). Reasons: `"disabled"`, `"not_loaded"`, `"unknown_goal"`, `"done"`.
+  kind). Reasons: `"disabled"`, `"not_loaded"`, `"unknown_goal"`, `"done"`, decided from the
+  committed state. **Safe inside a transaction:** it never opens a tx itself; an accepted completion
+  is queued and written on Goals' next tick (with its funnel step and `GoalChanged`), so `true` means
+  accepted. `skip` opens its own tx (don't call it inside one; use `tx.after`).
 - `setChain(chain: { Goal }, version: number?)`: replaces the config chain with one built in code,
   validated the same way; errors when invalid or after the first player loaded (call it in `start`).
 - `setNext(fn: (player) -> NextGoal?)`: the "what's next" provider, `NextGoal = { text: string,
   args: { [string]: any }?, target: Target?, widget: string? }` (`text` a string key; wire-safe values
   only: positions as `{ x, y, z }`). Must not yield; an error counts as nil and is logged once per
-  minute. A second call replaces the provider.
+  minute. A second call replaces the provider. Every `text` it can return (`"game.next.rebirth"`)
+  must be in `GameConfig.strings`, or the framework warns about a missing key.
 - `skip(player, hidden: boolean) -> boolean` **(contract)**: the player's "hide goals" setting
   (saved). Goals keep being tracked and funnel steps logged while hidden; only the UI hides. `false`
   when `skippable` is false.
@@ -575,7 +682,7 @@ more than 20 goals.
 | Action | Arguments | Limit | Server checks |
 |---|---|---|---|
 | `skipGoals` | `hidden: boolean` | rate 0.5/s, burst 2 | `skippable`; then `skip` |
-| `ackGoal` | `goalId: string(1..32)` | rate 1/s, burst 3 | the id is a chain goal with `check = { ack = true }`, not done; marks it done. Nothing is granted (goals have no rewards) |
+| `ackGoal` | `goalId: string(1..32)` | rate 1/s, burst 3 | the id is a chain goal with `check = { ack = true }`, not done, and **the current goal** (an out-of-order ack is refused, so a client can't mark ack goals ahead and log their funnel steps early); marks it done. Nothing is granted (goals have no rewards) |
 
 ## Funnel steps
 
@@ -588,9 +695,11 @@ every goal's step in `analytics.funnel`, in chain order. Quests' per-quest `funn
 ## Save data
 
 Section `goals`, version 1, not replicated:
-`{ done = { [goalId] = true }, fin = false, hide = false, v = 1 }`. `data.sanitize` drops done ids
-the chain no longer has (a removed goal id in an old save never crashes a load). At most 20 entries;
-nothing grows over time.
+`{ done = { [goalId] = true }, fin = false, hide = false, v = 0 }` (`v = 0` = never loaded with
+Goals; then the `chainVersion` it was last checked against). `data.sanitize` is config-free shape
+repair only (types; `done` cut at 20 entries; never errors). Dropping done ids the chain no longer
+has, and the version re-check, run in Goals' `onPlayerLoaded` tx, so a removed goal id in an old save
+never crashes a load. At most 20 entries; nothing grows over time.
 
 ## Replication
 
@@ -609,7 +718,8 @@ Vector3?, onScreen: boolean, distance: number?, from: "instance" | "lastKnown" |
   ellipsized, at most 60% of the screen width), a chevron toward the `widget`'s slot when set.
   `Active = false` and not `Selectable`: it never takes input or gamepad focus. It sits next to the
   framework's `"Game.nextGoal"` pill (use one or the other: `client.hud.widgets["Game.nextGoal"] =
-  false` or don't pass `opts.nextGoal`).
+  false` or don't pass `opts.nextGoal`). `topCenter` may also hold `Economy.currency` and
+  `Social.mailbox`: check at 667x375 that nothing overlaps (the Studio block does).
 - **World beam:** exactly one `Beam` per client between two `Attachment`s parented to
   `workspace.Terrain` (a Beam renders only with both attachments under Workspace), from just in front
   of the character toward the target, `FaceCamera`, `Segments = 1`, colour from the theme token
@@ -620,7 +730,9 @@ Vector3?, onScreen: boolean, distance: number?, from: "instance" | "lastKnown" |
   camera (`Camera:WorldToViewportPoint`), clamped to the screen edge inside the safe area and rotated
   toward the target; same budget as the beam. Not `Active`, not `Selectable`.
 - **Target resolution and StreamingEnabled:** `tag` = the nearest instance with that tag that is
-  currently streamed in; `path` = `FindFirstChild` along the path; `picker` = the registered function
+  currently streamed in (the client keeps the tagged set with `CollectionService:GetTagged` once
+  plus `GetInstanceAddedSignal`/`GetInstanceRemovedSignal`, and re-picks the nearest at most every
+  0.5 s, not on every pointer update); `path` = `FindFirstChild` along the path; `picker` = the registered function
   (pcall'd). The client remembers the **last known position** of each goal's target. When the target
   isn't present (streamed out instances are parented to nil), it points at the last known position,
   else at `fallback`, else at a `position` target; with none of those it shows the pill only (no
@@ -652,7 +764,7 @@ Vector3?, onScreen: boolean, distance: number?, from: "instance" | "lastKnown" |
 | Module | `dependsOn` | `optional` |
 |---|---|---|
 | Quests | none | `Economy`, `Items`, `Inventory`, `Rarity`, `Rebirth`, `Streak`, `Leaderboards` (each used only when the config references it; referenced but not enabled = boot error) |
-| Goals | none | `Quests`, `Economy`, `Inventory`, `Rebirth`, `Streak` |
+| Goals | none | `Quests`, `Economy`, `Inventory`, `Rebirth`, `Streak` (and `ctx.framework.sessions` for returning players) |
 
 Every use checks `ctx.isEnabled(Ref)` first. A game listing only `Goals` (game calls, registered
 sources) or only `Quests` with counters and custom rewards boots and works.
@@ -669,7 +781,8 @@ Goals: one funnel step per goal (above). Quests: the optional per-quest `funnel`
   player per day, while returning on more days keeps counting, so the defaults reward coming back
   over staying longer: 3 daily quests that take minutes (targets a
   new player reaches in 5–10 minutes of normal play), 2 weekly quests that need several days, no
-  quest that needs a long single session, and a reset at one fixed time. The examples on this page
+  quest that needs a long single session, and a reset at one fixed time (a fixed UTC offset: with
+  daylight saving time the local reset hour shifts by one twice a year). The examples on this page
   follow that; scale targets to your game's normal per-minute rates in `Balance.luau`.
 - **No tutorial wall before 3 minutes.** Goals adds a pill and one arrow and nothing else: no modal,
   no forced camera, no forced screen, no input lock. The first goal should be something a new player
@@ -693,20 +806,91 @@ plus `Quests/client/State.spec.luau` and `Goals/client/*.spec.luau`, and the fix
 - Quests: the quick start; each objective kind and built-in source with and without its module
   (boot errors); validation (dangling chain steps, unknown sources and rewards, bad weights,
   ack-only); the deal (pinned seed values, same set after rejoin, after a server hop, after a crash
-  rollback; a removed quest refilled); rerolls (count, determinism, `seen`); periods at the boundary
-  at `utcOffsetHours` -5, 0 and +9 and for both `weekStartsOn`; batching (no `data.update` per
-  increment; fold cadence; leave and shutdown folds; a crash loses only pending); claims (every row of
-  the exactly-once table, waiting quests, chains, repeatable caps, event windows); a client can't
-  progress (no action exists; `ackQuest` limits); a removed quest id in an old save.
+  rollback; a removed quest refilled, a claimed slot not refilled); rerolls (count, determinism,
+  `seen` snapshot, requirements changed after the deal don't change the pool); periods at the
+  boundary at `utcOffsetHours` -5, 0 and +9 and for both `weekStartsOn`; **clock skew** (two harnesses
+  sharing a `memoryStore()` with `startTime`s on either side of the boundary: no re-deal, no second
+  claim); batching (no `data.update` per increment; fold cadence; leave and shutdown folds; a crash
+  loses only pending; a completion folds on the next tick); `progress` from inside a game tx and from
+  inside a `registerReward` handler; claims (every row of the exactly-once table, waiting quests, the
+  same id current and waiting, chains, repeatable caps, event windows and event quests to `waiting`,
+  `inventory_full` writing nothing); roll rewards (luck 1 with a player luck boost, a paid table is a
+  boot error, `extra.questOdds`); a client can't progress (no action exists; `ackQuest` limits); an
+  old save with a removed id, a changed kind and over-long lists loads, prunes on load, never errors;
+  no config at all boots.
 - Goals: works with no Quests; out-of-order completion; a removed goal id in an old save; the chain
-  changing between versions (finished stays finished); funnel steps logged once; `setNext` hand-over;
-  `skip`; pointer resolution with the target streamed out (last known, fallback, none).
+  changing between versions (finished stays finished); a returning player starts finished; funnel
+  steps logged once; an out-of-order `ackGoal` refused; `complete` from inside a game tx; `setNext`
+  hand-over and its `nextSeconds` throttle; `skip`; pointer resolution with the target streamed out
+  (last known, fallback, none); the tag cache.
 - Sims (`StudWork.test.sim`): the claim race (a double claim, a claim during shutdown, a claim then
   rejoin on a second server, each granting once); a daily reset across the boundary with the same set
-  after a rejoin; a new player's first 3 minutes in the fixture game (no blocking UI, every funnel
-  step once).
+  after a rejoin; a new player's first 3 minutes in the fixture game (every funnel step once, no
+  kick, no errors) plus a client-side check with the Quests and Goals client parts running (no screen
+  opened, `GuiService.SelectedObject` and the camera untouched). The same server sim runs in a game
+  of your own: see [Testing your first session](#testing-your-first-session).
 - Bench: `tools/bench 5 KITS-ALL KITS-QUESTS` (both modules on, 50 players x 10 active quests
   progressed every tick).
+
+## Testing your first session
+
+Put a spec next to your game's `Boot.spec.luau` (`src/server/FirstSession.spec.luau`) that boots
+your real game in the multi-server sim, plays a new player's first 3 minutes with the same calls
+your game makes, and checks that every goal's funnel step is logged exactly once with nothing
+blocking. Adapt the scripted steps to your chain:
+
+```lua
+--!nocheck
+local StudWork = require(game:GetService("ReplicatedStorage"):WaitForChild("Framework"))
+local F = StudWork.test.sim
+
+-- relative to where tools/test runs: the project root in a single-game project,
+-- "games/<game>/default.project.json" in a games repo
+local PROJECT = "default.project.json"
+local STEPS = { "FirstCoins", "OpenedBoard", "FirstClaim", "ReachedTower" } -- your analytics.funnel steps
+
+local function funnelCount(server, step: string): number
+	local n = 0
+	for _, c in server.calls do
+		if c.service == "Analytics" and c.fn == "funnel" and table.find(c.args, step) then
+			n += 1
+		end
+	end
+	return n
+end
+
+describe("first session", function()
+	it("a new player's first 3 minutes: every goal once, nothing blocking", function()
+		local world = F.world()
+		local server = F.gameServer(world, PROJECT)
+		local p = server:join(101)
+		assert(world:advanceUntil(function() return server:isLoaded(p) end, 30), "loaded")
+		local Goals = server:use("Goals")
+		expect(Goals.current(p).id).toBe("firstCoins") -- the pill shows the first goal at once
+
+		-- the player's first 3 minutes, scripted with what your game does on the server
+		server:use("Economy").grant(p, 25, "test")              -- picked up coins
+		world:advance(2)
+		server:action(p, "Goals", "ackGoal", "openBoard")        -- opened the quest board
+		server:use("Quests").progress(p, "talkedToGuide")       -- your counter
+		world:advance(2)
+		server:action(p, "Quests", "claimQuest", "story1")
+		Goals.complete(p, "reachTower")                          -- your game's call
+		world:advance(180)
+
+		for _, step in STEPS do
+			expect(funnelCount(server, step)).toBe(1)
+		end
+		expect(Goals.current(p) == nil or Goals.current(p).isNext).toBe(true) -- chain done
+		expect(server:isLoaded(p)).toBe(true) -- not kicked
+		expect(world:errors()).toEqual({})
+	end)
+end)
+```
+
+The server sim can't see the UI. That Goals never opens a screen, sets `GuiService.SelectedObject`
+or moves the camera is checked by the kit's own specs and in Studio; in your game, check in a Studio
+playtest that nothing you add opens a screen in the first 3 minutes.
 
 ## Not verifiable offline
 

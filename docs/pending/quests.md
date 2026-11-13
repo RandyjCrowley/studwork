@@ -6,6 +6,12 @@ then deletes this file. Builders append under **Builder notes** at the end, neve
 
 Framework files touched: **none** (planned; builders list any here, with why).
 
+Edits outside the kit made on the branch with the orchestrator's OK (all by builder A; see sections
+9 and 10): tool-generated `*.project.json` entries (`tools/sync-projects`, sandbox and templates
+included), the `tools/lune/NewGame.spec.luau` count (15 -> 17), and the kit-owned bench variant
+`tools/lune/bench/QuestsVariant.luau` with a separate additive block in
+`tools/lune/bench/replication.luau`.
+
 ## 1. `CHANGELOG.md` (under `## [Unreleased]`, `### Added`)
 
 ```markdown
@@ -18,15 +24,18 @@ Framework files touched: **none** (planned; builders list any here, with why).
     shows the same set; one free reroll per daily slot per day (config). Periods follow the framework
     clock in `utcOffsetHours`. Objectives: counters (`progress`), thresholds and built-in sources from
     Economy, Inventory, Rebirth, Streak and Leaderboards signals, plus game-registered sources.
-    Rewards: currency, items, free Rarity rolls from disclosed tables, and game handlers; a claim and
+    Rewards: currency, items, free Rarity rolls at luck 1 whose odds the quest board shows, and game handlers; a claim and
     its grants are one transaction, so a reward is granted exactly once (double taps, save failures,
     shutdowns, rejoins on another server). Progress is batched in memory (no save write per
-    increment). A quest board screen, a HUD tracker for pinned quests and claim toasts, all
-    theme-driven, localized and usable at 667x375 with touch and gamepad. No Robux.
+    increment) and safe to call inside a game's own transaction. Periods only move forward, so a
+    server hop across the reset can't re-deal a set. Both modules boot with no config. A quest board
+    screen, a HUD tracker for pinned quests and claim toasts, all theme-driven, localized and usable
+    at 667x375 with touch and gamepad. No Robux.
   - **Goals:** the first-session goal chain and next-goal pointer: a HUD pill, one world beam toward
     the target and an off-screen edge arrow (StreamingEnabled-safe: last known position or a
     configured fallback), a game "what's next" after the chain, one analytics funnel step per goal.
-    Never blocks input, never opens a screen or moves the camera. Works without Quests.
+    Never blocks input, never opens a screen or moves the camera. Works without Quests. Players who
+    joined before a game added Goals start with the chain finished.
 - `examples/quests-demo/`: a fixture game showing every Quests and Goals surface in Studio, with
   Studio-only console commands to force states.
 - `tools/bench` variant `KITS-QUESTS`: KITS-ALL plus Quests and Goals, 50 players with 10 active
@@ -59,20 +68,39 @@ together or not at all; the tx doesn't yield, one tx per player runs at a time, 
 gives one writer across servers. This is the same reasoning as receipt-safe purchases, without
 Robux.
 
-**Progress is batched, completions are not.** A busy game calls `progress` every frame; a save
-transaction per call would blow the tick budget. Non-completing increments stay in memory and fold
-into the section every `foldSeconds` (staggered per player), before any claim/reroll/deal, on leave
-and on shutdown. An increment that completes an objective is folded at once, so a crash loses at
-most `foldSeconds` of partial progress and never a completion or a claim.
+**Progress is batched, and `progress` never opens a transaction.** A busy game calls `progress`
+every frame; a save transaction per call would blow the tick budget. Non-completing increments stay
+in memory and fold into the section every `foldSeconds` (staggered per player), before any
+claim/reroll/deal, on leave and on shutdown. An increment that completes an objective flags the
+player and is folded on the next 1-second tick, not synchronously: the framework allows one
+transaction at a time and errors on a nested one, and games call `progress` from inside their own
+transactions (a crate tx, a Mail claim, a reward handler). `Goals.complete` queues the same way. So a
+crash loses at most `foldSeconds` of partial progress, or a completion from the last second.
+
+**Periods only move forward.** Each server's `os.time()` differs by a few seconds, so near the reset
+a player can hop from a server already on day D+1 to one still on D. A saved period id (and every
+saved period or window key) is only ever replaced by a larger one; a set saved ahead of this
+server's clock stays current. Otherwise the hop would re-deal day D from its seed and let its quests
+be claimed twice.
+
+**Both modules boot with no config.** `tools/new-game` and `tools/adopt --init` list every kit
+module by default, with no config section for the new ones (`tools/test-adopt` boots that game in
+the sim). So `daily.count` larger than the pool is an error only for a non-empty pool; an empty pool
+deals nothing.
 
 **Acknowledge objectives are the only client-driven progress.** A quest made only of `ack`
 objectives, or auto-claimed with one, is a boot error; `ackQuest` / `ackGoal` are rate-limited
 actions that never grant anything themselves.
 
-**Random rewards go through Rarity at luck 1, free.** A quest claim is not a purchase and spends no
-currency, so Compliance treats the roll as free; odds are the ones Rarity already discloses, and the
-board links to the Odds screen. PolicyService's `ArePaidRandomItemsRestricted` governs paid random
-items only (https://create.roblox.com/docs/reference/engine/classes/PolicyService); no quest reward
+**Random rewards go through Rarity at luck exactly 1, free, with odds Quests discloses itself.** The
+claim passes `luck = 1` explicitly (Rarity's `nil` means the player's session luck). A quest claim
+is not a purchase and spends no currency, so Compliance treats the roll as free; a table Rarity
+counts as paid (`paid = true`, or a cost in a paid currency) is a boot error, because Rarity would
+treat any roll on it as paid and refuse restricted players. Rarity replicates odds only for tables
+with a cost or `luckDisclosed`, so Quests replicates `Rarity.getOddsDetail(table, nil, 1)` for every
+roll-reward table (`extra.questOdds`), and every roll reward chip on the board has an Odds button
+showing exactly those odds. PolicyService's `ArePaidRandomItemsRestricted` governs paid random items
+only (https://create.roblox.com/docs/reference/engine/classes/PolicyService); no quest reward
 involves Robux.
 
 **One beam, attachments under Terrain.** A Beam renders only when it and both attachments are
@@ -103,14 +131,21 @@ https://create.roblox.com/docs/reference/engine/classes/AnalyticsService); Goals
 own. Tags for targets use CollectionService
 (https://create.roblox.com/docs/reference/engine/classes/CollectionService).
 
-**Removed ids are dropped by `sanitize`, not migrations.** Quest and goal ids come and go with content
-updates; a migration per removal would be churn. `retired = true` keeps a one-time quest's claims
-without offering it.
+**Removed ids are pruned on load, not by migrations.** Quest and goal ids come and go with content
+updates; a migration per removal would be churn. `data.sanitize` has no config (`fn(section) ->
+section`) and an error in it kicks the player, so it only repairs shapes; the config pruning runs in
+each module's first tx on `onPlayerLoaded`. Quests' `done` ledger is never pruned, so a one-time
+quest removed and re-added can't be claimed twice; `retired = true` is still the clean way to stop
+offering one.
+
+**Returning players skip the first-session chain.** When a live game adds Goals, a player whose
+`goals` section is new but who has played before (`ctx.framework.sessions(player) > 1`) starts with
+the chain finished and logs no funnel steps, so the onboarding funnel counts new players only.
 
 **Event quests read events, they don't own them.** `ctx.events.schedule` allows one handler per event
 id, which belongs to the game, so Quests uses `isActive` and the framework's `EventStarted` /
-`EventEnded` signals. A hand-triggered event's window key is its UTC day, so a server hop can't open a
-second claim.
+`EventEnded` signals. A hand-triggered event's window key is the start of its UTC day, so a server
+hop can't open a second claim (and a second trigger the same day doesn't reopen a claimed quest).
 ```
 
 ## 3. `docs/known-issues.md`
@@ -131,12 +166,27 @@ to list is silently not logged. The kit page says to list every step.
 ### O16. One reset time for every player
 
 Daily and weekly quests reset at one moment per game (`utcOffsetHours`), not at each player's local
-midnight: the client's clock can't be trusted. Pick the offset for your main audience.
+midnight: the client's clock can't be trusted. Pick the offset for your main audience. The offset is
+fixed, so where that audience observes daylight saving time the local reset hour moves by one twice
+a year.
 
 ### O17. The goal pointer can't see a target that never streamed in
 
 With `StreamingEnabled`, a tag or path target that was never streamed in to this client has no
 position; the pointer uses the goal's `fallback` if set, otherwise it shows the pill only.
+
+### O18. `currencyEarned` counts every positive balance change except quest rewards
+
+The built-in `currencyEarned` source adds every `CurrencyChanged` with `delta > 0` whose reason
+doesn't start with `"Quests:"`. A game where currency can be moved back and forth (sell and buy back,
+trades, gifts) lets a player farm it. For such objectives use a counter (`Quests.progress`) from the
+code paths that should count.
+
+### O19. A completion can be about a second behind
+
+`Quests.progress` and `Goals.complete` never open a transaction (so they are safe inside a game's
+own), so a completing increment is written on the next 1-second tick. `Completed`, auto-claims and
+goal funnel steps follow then, and a crash in that second loses the completion (it can be redone).
 ```
 
 (Ids follow the last O-number in `docs/known-issues.md`; renumber if the other kit's pending file
@@ -166,7 +216,7 @@ and the kit-page list gains `[Quests](kits/quests.md)`. New section before "Clie
 
 ### Quests (v1.8.0)
 
-- **api:** `progress(player, key, amount?) -> boolean` (batched), `claim(player, questId) -> (ok,
+- **api:** `progress(player, key, amount?) -> boolean` (batched; safe inside a tx), `claim(player, questId) -> (ok,
   reason?)`, `reroll(player, kind, slot) -> (ok, questIdOrReason)`, `active(player) -> { QuestView }`,
   `state(player, questId) -> QuestState?`, `def(questId) -> Quest?`, `grant(player, questId) -> (ok, reason?)` (server only),
   `pin(player, questId, on) -> (ok, reason?)`.
@@ -175,23 +225,25 @@ and the kit-page list gains `[Quests](kits/quests.md)`. New section before "Clie
 - **signals:** `Progressed(player, questId, values)` (coalesced), `Completed(player, questId)`,
   `Claimed(player, questId, rewards)`, `Rotated(player, kind, periodId)`.
 - **Uses:** Economy (`CurrencyChanged`, `balance`, `txApi.grant`), Inventory (`ItemAdded`,
-  `ItemRemoved`, `list`, `txApi.add`), Items (`get`), Rarity (`txApi.roll`, `getOdds`), Rebirth
+  `ItemRemoved`, `list`, `cap`, `txApi.add`, `txApi.count`), Items (`get`), Rarity (`txApi.roll` at
+  luck 1, `getOddsDetail`), Rebirth
   (`Rebirthed`, `count`), Streak (`StreakAdvanced`, `get`), Leaderboards (`BoardRefreshed`, `rank`), all
   optional and only when the config references them; `ctx.events.isActive`, framework signals
   `EventStarted`/`EventEnded`, `ctx.analytics`.
-- **Replicated `extra`:** `board`, `prog`. **Save section:** `quests`, not replicated.
+- **Replicated `extra`:** `board`, `prog` (per player), `questOdds` (shared). **Save section:**
+  `quests`, not replicated.
 - **Client:** `active()`, `board()`, `onCompleted(fn)`, `onClaimed(fn)`, `open(tab?)`; actions
   `claimQuest`, `rerollQuest`, `pinQuest`, `ackQuest`; screen `"Quests"`; widgets `"Quests.tracker"`,
   `"Quests.button"`.
 
 ### Goals (v1.8.0)
 
-- **api:** `current(player) -> GoalView?`, `complete(player, goalId) -> (ok, reason?)`,
+- **api:** `current(player) -> GoalView?`, `complete(player, goalId) -> (ok, reason?)` (queued; safe inside a tx),
   `setChain(chain, version?)`, `setNext(fn(player) -> NextGoal?)`, `skip(player, hidden) -> boolean`.
 - **extensions:** `registerSource(name, { read, changed? })`.
 - **signals:** `GoalChanged(player, goalId?, previousId?)`, `ChainDone(player)`.
 - **Uses:** Quests (`def`, `state`, `Completed`, `Claimed`, `Progressed`), Economy, Inventory, Rebirth, Streak
-  (value sources), all optional; `ctx.analytics.funnel`.
+  (value sources), all optional; `ctx.analytics.funnel`, `ctx.framework.sessions`.
 - **Replicated `extra`:** `goal`. **Save section:** `goals`, not replicated. **Theme:** `colors.goalPointer`.
 - **Client:** `goal()`, `pointer()`, `onChanged(fn)`, `registerPicker(name, fn)`, `setHidden(hidden)`;
   actions `skipGoals`, `ackGoal`; widget `"Goals.goal"`.
@@ -286,19 +338,30 @@ spec: optional `QuestsSandbox.spec.luau` in `examples/sandbox/src/shared/` (boot
 ## 9. Bench (`tools/lune/bench/replication.luau`)
 
 The variant list is in this shared file. The kit's variant lives in its own file,
-`tools/lune/bench/QuestsVariant.luau` (modules, config, per-tick work), and `replication.luau` gets a
-small additive hook so the gate can run it on this branch (builder A applies it; the integrator keeps
-both kits' lines on merge):
+`tools/lune/bench/QuestsVariant.luau` (modules, config, per-tick work), and `replication.luau` gets
+**one separate block, appended right after the `local ORDER = { ... }` line** (builder A applies it,
+with the orchestrator's OK). It changes no existing line: not `bootKits`' signature, not `ORDER`'s
+literal, so the other kit's block merges next to it without a conflict:
 
 ```lua
--- in bootKits(players, all, plus?): after the KITS-ALL modules/config, before the harness
-if plus then plus.extend(modules, config, extra, kit) end
--- after the players are added:
-if plus then kitApis = kitApis or {}; plus.setup(h, kitApis, runtimes) end
-variants["KITS-QUESTS"] = function(players) return bootKits(players, true, QuestsVariant) end
-tickFns["KITS-QUESTS"] = function(p, tick) QuestsVariant.tick(kitApis, runtimes[p].player, tick); tickFns["KITS-ALL"](p, tick) end
-local ORDER = { "BEFORE", "AFTER", "AFTER-STUB", "MERGED", "MERGED-V13", "KITS", "KITS-ALL", "KITS-QUESTS" }
+-- (v1.8.0 quests kit) KITS-QUESTS: KITS-ALL + Quests + Goals, 50 players x 10 quests progressed per tick
+local QuestsVariant = require("./QuestsVariant")
+variants["KITS-QUESTS"] = function(players)
+	return QuestsVariant.boot(players, bootKits, Harness) -- wraps the harness constructor for this one call
+end
+tickFns["KITS-QUESTS"] = function(p: FakePlayer, tick: number)
+	QuestsVariant.tick(runtimes[p].player, tick)
+	tickFns["KITS-ALL"](p, tick)
+end
+table.insert(ORDER, "KITS-QUESTS")
 ```
+
+`QuestsVariant.boot(players, bootKits, Harness)` temporarily replaces `Harness.mapGame` with a
+wrapper that calls the original and then wraps the fresh facade's `StudWork.test.harness` so the
+`opts` gain the Quests and Goals definitions and config; it calls `bootKits(players, true)`, restores
+both, keeps the harness `h` it saw (for `h:use(Quests)`), and returns `bootKits`' sync function. If
+the facade's `test` table can't be wrapped, builder A stops and asks the orchestrator before touching
+`bootKits`.
 
 Budget line for `tools/bench`'s header and CLAUDE.md "Definition of done" (integrator):
 "KITS-QUESTS (KITS-ALL + Quests + Goals, 10 quests progressed per player per tick) <= 1.2 x the same
@@ -312,7 +375,14 @@ run's KITS-ALL median".
   these files.** On a merge conflict with the other kit, take either side and re-run
   `tools/sync-projects`.
 - `tools/lune/NewGame.spec.luau`: `expect(#Modules.ORDER).toBe(15)` becomes 17 (15 + this kit's 2; add
-  the other kit's count at merge).
+  the other kit's count at merge). Orchestrator-approved (Q2).
+- The project-file regeneration above is orchestrator-approved (Q1): builder A runs
+  `tools/sync-projects` once (tool output only, sandbox and templates included) and the integrator
+  re-runs it at merge.
+- Default boots (checked): `tools/adopt --init` with no `--modules` uses `Modules.ORDER`
+  (`tools/lune/adopt-init.luau`), and `tools/test-adopt` boots that game in the sim with the minimal
+  adopt config (no `Quests`/`Goals` section); `tools/new-game` with no `--modules` also lists every
+  module. Both modules therefore boot with no config (kit page, "Config validation").
 - `examples/quests-demo/` is new (owned by this kit); `tools/build --all`, `tools/typecheck --all` and
   `tools/sync-projects` find it as `examples/<game>/default.project.json` + `src/`; serve port 34960.
 
@@ -337,7 +407,16 @@ run's KITS-ALL median".
 - [ ] Save size after weeks: `data dump <userId>` for a regular player: the `quests` section stays a
       few KB (no per-day growth).
 - [ ] A claim with full inventory shows the refusal toast and keeps the quest claimable.
+- [ ] A roll reward's Odds button shows the table's odds at luck 1, also while the player has a luck
+      boost.
+- [ ] At 667x375 the Goals pill, the currency widget, the mailbox and `Game.nextGoal` (if used) don't
+      overlap in `topCenter`.
 ```
+
+## Deferred review findings (v1.8.0 design review)
+
+- **L1** (`currencyEarned` reason filter): a new `params` field is a new surface; documented as
+  O18 above. Revisit with a `params.reasons` allow/deny list when a game needs it.
 
 ## Builder notes
 

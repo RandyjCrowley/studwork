@@ -21,8 +21,9 @@ Design, config and API: [docs/framework/kits/quests.md](../../../docs/framework/
 
 Layout:
 
-- `Quests/module.luau`, `Goals/module.luau`: config schema and defaults, save sections (`quests`,
-  `goals`, version 1, `sanitize` drops removed ids), strings, theme (`colors.goalPointer`).
+- `Quests/module.luau`, `Goals/module.luau`: config schema and defaults (both boot with no config),
+  save sections (`quests`, `goals`, version 1; `sanitize` repairs shapes only, removed ids are pruned
+  in each server part's first tx on load), strings, theme (`colors.goalPointer`).
 - `*/net.blink` and the generated `server/Net.luau`, `client/Net.luau` (`tools/net`): the actions
   `claimQuest`, `rerollQuest`, `pinQuest`, `ackQuest`, `skipGoals`, `ackGoal`.
 - `*/shared/`: pure rules both sides use (types, periods, config validation, the deterministic deal).
