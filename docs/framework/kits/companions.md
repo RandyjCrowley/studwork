@@ -101,13 +101,13 @@ Inventory removal cleanup continues while the flag is off.
 | `equipBest(player)` | `(ok, reason?)`; replace the set using server ranking |
 | `equipped(player)` | Frozen `{ { uid, itemId, mutation? } }` in slot order |
 | `bonus(player)` | Capped factor; 1 before load or while disabled |
-| `refresh(player)` | Reconcile ownership and reservations; refresh bonuses and public visuals |
+| `refresh(player)` | `(ok, reason?)`; synchronously reconcile and invalidate the income factor |
 | `registerLook(key, fn)` | Registration connection; server registry only |
 | `applyLook(model, itemDef, mutation?)` | Apply the registered variant and mutation |
 | `signals.EquippedChanged` | `(player, equippedCopies, factor)` after commit |
 
 Failure reasons: `disabled`, `not_loaded`, `invalid_uid`, `not_owned`, `not_companion`, `locked`,
-`already_equipped`, `slots_full`, `not_equipped`.
+`already_equipped`, `slots_full`, `not_equipped`, `transaction_failed`.
 
 Client actions are `actions.equip(uid)`, `actions.unequip(uid)` and `actions.equipBest()`.
 Equip and unequip each allow 4 requests/second with burst 8; equip best allows 1/second with burst 2.
@@ -119,7 +119,10 @@ Extensions for dependent server modules:
 
 - `canEquipWith(id, fn(player, copy) -> boolean) -> Connection`: every predicate must return true;
   exceptions deny access. A trade system that reserves copies must register this predicate and
-  call `refresh(player)` immediately after reservations change. The current Inventory has no
+  reserve first, call `refresh(player)`, then activate the offer only on success. Roll back the
+  reservation on failure. Refresh must follow the reservation commit and precede offer acceptance;
+  never call it inside an already-open transaction. It synchronously invalidates the income factor
+  before returning, including when an equipped copy becomes reserved. The current Inventory has no
   separate reservation registry; pending gifts have already been removed from ownership.
 - `scoreWith(id, fn(player, copy, itemDef) -> number) -> Connection`: add a secondary ranking score.
   Errors and nonfinite values contribute zero; negative values clamp to zero.
@@ -150,8 +153,9 @@ The owner receives `data.equipped`, `data.manual`, `extra.bonus` and `extra.enab
 All clients receive `extra.roster`, a map keyed by decimal user id containing only
 `{ userId, equipped = { { uid, itemId, mutation? } } }`. Every owner's list is bounded by the
 validated slot limit. It never includes inventories, metadata, source tags, names or positions.
-Roster updates are coalesced on a 0.25-second shared tick and sent only when selections change,
-on joins/leaves or on flag changes. Initial state includes the current roster.
+Equipment updates coalesce on a 0.25-second shared tick; unchanged rosters skip publication.
+Load reconciliation flushes immediately before initial state; flag changes also flush immediately.
+Starter additions defer to that load pass instead of equipping twice.
 
 Client readers accept the full framework state:
 `read.equipped(state)`, `read.manual(state)`, `read.bonus(state)`, `read.enabled(state)` and
@@ -161,12 +165,17 @@ Client readers accept the full framework state:
 
 Each client clones the selected templates and moves them locally with `PivotTo`. There are no
 server physics companions. Walkers and hoppers snap to nearby ground; flyers and hoverers use
-hover height. Smoothing uses elapsed time rather than a fixed lerp fraction. First appearance,
+hover height. Smoothing uses actual elapsed time, including 1 Hz settings. `idleSpeed` is the owner-speed
+threshold for moving versus idle. Ground placement uses model bottom relative to its pivot,
+including off-center pivots. First appearance,
 respawn and excessive separation snap immediately to the new owner formation.
 
 Ground queries exclude characters and the local companion folder. Every cloned part, including
 parts added by a look callback, has `CanCollide`, `CanQuery` and `CanTouch` false. Scripts,
-Humanoids and physics movers are removed. Optional rigs retain Motor6Ds and an AnimationController
+Humanoids and physics movers are removed. Final sanitization covers the unparented root and
+descendants, removes joints/constraints with external endpoints and external effect references,
+and retains only internal rig Motor6Ds. The guarantee covers the returned tree; a trusted game
+callback that directly changes other world objects cannot be sandboxed. Optional rigs retain Motor6Ds and an AnimationController
 with Animator; rigid models need neither. Child Animation objects load once per clone, with tracks
 stopped when culled or motion is reduced.
 
@@ -190,7 +199,10 @@ additions atomic. [Instance streaming](https://create.roblox.com/docs/workspace/
 
 At 50 players with three equipped copies, the roster has 150 small copy records, while each client
 creates at most 30 models. Selection chooses nearest camera distance first, with stable user-id
-and slot ties. Distance culling happens before cloning. There is one update driver per client;
+and slot ties. At the 12-slot limit, 50 owners produce 600 candidates and roughly 120 KB of
+bounded identifiers per snapshot before encoding overhead. Sustained churn can send four such
+snapshots per second per established client; joins and flag changes flush immediately.
+Distance culling happens before cloning. There is one update driver per client;
 far companions update less frequently, and ground raycasts run only at their movement update rate.
 With unusually long identifiers a default 50-player roster can approach 30 KB before encoding
 overhead. Each changed roster is a full shared snapshot, so total broadcast traffic grows with
@@ -203,7 +215,9 @@ recipient count as well as equipped count; the kit sends no per-frame positions.
 `debugStats()` reports drawn/candidate/culled counts, parts, estimated triangles and unknown mesh
 parts. Mesh triangles use the optional per-item art estimate; the kit cannot infer an exact triangle
 count for arbitrary uploaded meshes. Supply a conservative estimate and measure on a low-end phone.
-The kit caps model counts, not triangles or transparent-shell overdraw.
+The kit caps model counts, not triangles or transparent-shell overdraw. Server console command
+`companions debug [userId]` reports roster size, budgets and art estimates. Client command bar
+`print(StudWork.use(Companions).debugStats())` reports local counters, including hook-added meshes.
 
 The default equip screen uses icons or simple placeholders and pages at most 20 items. It creates
 no ViewportFrames. A custom Index can clone a selected model and call `applyLook`; viewport images
@@ -230,10 +244,12 @@ A registration change rebuilds affected visuals rather than layering edits on ol
 
 Server and client registries are separate. Put the appearance function in a shared game module
 and register it on both sides: client for followers and thumbnails, server for Plot displays.
-With Plot enabled, Companions registers a generic public `decorate` extension. That hook accepts
+With Plot enabled, Companions registers a generic public `Plot.extensions.decorate` extension during initialization. That hook accepts
 any dependent module, runs before measuring and positioning the display, and re-sanitizes the
-result after decoration. It does not make Plot depend on Companions. Registering or disconnecting
-a decorator refreshes existing displays.
+result after decoration. It does not make Plot depend on Companions. The connection supplies
+`Disconnect()` and `Invalidate()`; invalidation refreshes displays once without changing callback
+order. Failed callbacks may leave sanitized partial results. Destroyed or empty visuals use a safe
+primitive fallback; arbitrary edits are not rolled back.
 
 Viewport looks should modify visible mesh appearance; do not rely on world-only effects.
 Keep callback-added parts within your game's art budget.
@@ -265,3 +281,37 @@ its own startup. Settings screens can call `setLowDetail` without networking or 
 For other formations, renderer behavior or game rules, replace the appropriate game-facing piece
 or write a normal module using the same public APIs. Nicknames and player-authored text are absent.
 No text filtering or chat access is needed for this kit.
+
+## Registration examples
+
+Declare an optional public flag in GameConfig and reference it in the module config:
+
+```lua
+flags = { companions = { default = true } },
+config = { Companions = { flag = "companions" } },
+```
+
+After `StudWork.start`, register the same shared game appearance function in both server and
+client entry points; their registries are independent:
+
+```lua
+local looks = require(ReplicatedStorage.Game.CompanionLooks)
+StudWork.use(Companions).registerLook("Gilded", looks.gilded)
+```
+
+A server module declares Companions as a dependency and registers reservation validation in init:
+
+```lua
+ctx.depsExt[Companions].canEquipWith("trade", function(player, copy)
+    return not tradeReservations.isReserved(player, copy.uid)
+end)
+-- After committing a reservation, before activating its offer:
+local ok = ctx.deps[Companions].refresh(player)
+if not ok then
+    tradeReservations.release(player, uid)
+    return false
+end
+```
+
+Version 1 normalizes malformed fields, deduplicates bounded uid lists and defaults manual to false.
+Ownership validation follows loading and never directly reads the Inventory save section.

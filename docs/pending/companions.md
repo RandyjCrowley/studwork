@@ -10,7 +10,7 @@ must be checked before applying the entries. No shared file has been edited for 
   transaction-safe ownership cleanup and capped opt-in income bonuses; local following with
   formations, ground snapping, motion preferences, distance budgets, reusable variant looks and a
   themed touch equip screen.
-- Plot's public `decorate(id, fn) -> Connection` extension lets dependent modules style cloned
+- Plot's public `extensions.decorate(id, fn) -> DecoratorConnection` extension lets dependent modules style cloned
   displays before measurement, with existing-display refresh and collision sanitization.
 
 ## docs/decisions.md — append
@@ -91,7 +91,7 @@ There are no new framework context members.
 
 - **api:** `equip(player, uid) -> (ok, reason?)`, `unequip(player, uid) -> (ok, reason?)`,
   `equipBest(player) -> (ok, reason?)`, `equipped(player) -> { { uid, itemId, mutation? } }`
-  (frozen), `bonus(player) -> number`, `refresh(player)`,
+  (frozen), `bonus(player) -> number`, `refresh(player) -> (ok, reason?)`,
   `registerLook(key, fn(model, itemDef)) -> Connection`, `applyLook(model, itemDef, mutation?)`.
 - **extensions:** `canEquipWith(id, fn(player, copy) -> boolean) -> Connection`,
   `scoreWith(id, fn(player, copy, itemDef) -> number) -> Connection`. Synchronous; unique ids.
@@ -110,10 +110,12 @@ There are no new framework context members.
 
 ### Plot — additive extension under existing Base kit entry
 
-- **extensions:** `decorate(id, fn(visual, itemDef, instance)) -> Connection`: synchronous public
-  display decorator, called before size measurement and placement. Unique id; protected errors;
+- **extensions:** `decorate(id, fn(visual, itemDef, instance)) -> DecoratorConnection`: synchronous public
+  display decorator, called before size measurement and placement. Unique id; stable order; protected errors;
   registration or disconnect refreshes existing displays. The result is sanitized for scripts and
-  collisions after decoration. Plot has no dependency on the calling module.
+  collisions and external references after decoration while unparented. Failures leave sanitized
+  partial results; destroyed visuals use a primitive fallback. Connection `Invalidate()` refreshes
+  once without changing order. Register during init. Plot has no dependency on the calling module.
 
 ## docs/framework/module-api.md — no framework addition
 
