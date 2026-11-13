@@ -6,6 +6,8 @@ local SoundService = game:GetService("SoundService")
 local Schema = require(script.Parent.shared.Schema)
 local Model = require(script.Model)
 local Preferences = require(script.Preferences)
+local Registration = require(script.Registration)
+local SendQueue = require(script.SendQueue)
 local Settings: any = { actions = { "set" } }
 local defs: { [string]: any } = {}
 local callbacks: { [any]: boolean } = {}
@@ -16,7 +18,7 @@ local cleanup: { () -> () } = {}
 local hooks: { [string]: any } = {}
 local deferred: { [string]: any } = {}
 local viewListeners: { [any]: boolean } = {}
-local nextSendAt = 0
+local sendQueue: any = nil
 local function framework(): any
 	return require(ReplicatedStorage:WaitForChild("Framework")) :: any
 end
@@ -81,9 +83,8 @@ Settings.api = {
 			if not sameDefinition(existing, def) then
 				return false
 			end
-			hooks[def.id] = def.apply
 			if model then
-				changed(def.id, model.get(def.id))
+				Registration.attach(hooks, def.id, def.apply, model)
 			end
 			return true
 		end
@@ -168,27 +169,28 @@ function Settings.init(ctx: any)
 				task.spawn(fn)
 			end
 		end,
+		cancelled = function()
+			if sendQueue then
+				sendQueue.reset()
+			end
+		end,
 		send = function(id: string, value: any, request: number)
+			sendQueue.send(id, value, request)
+		end,
+	})
+	sendQueue = SendQueue.new({
+		model = model,
+		now = os.clock,
+		delay = task.delay,
+		enabled = enabled,
+		interval = 1 / math.min(4, math.max(config.rate.rate, 0.01)),
+		timeout = 10,
+		default = function(id: string)
+			return preferences.default(defs[id])
+		end,
+		fire = function(id: string, value: any, request: number)
 			local kind, boolValue, numberValue, stringValue = Schema.encode(value)
-			local waitFor = math.max(0, nextSendAt - os.clock())
-			nextSendAt = math.max(nextSendAt, os.clock()) + 1 / math.min(4, math.max(config.rate.rate, 0.01))
-			task.delay(waitFor, function()
-				local draft = model.drafts[id]
-				if draft == nil or draft.request ~= request or not enabled() then
-					return
-				end
-				require(script.Net).Set.Fire(id, kind, boolValue, numberValue, stringValue, request)
-				task.delay(10, function()
-					local current = model.drafts[id]
-					if current and current.request == request then
-						local fallback = model.confirmed[id]
-						if fallback == nil then
-							fallback = preferences.default(defs[id])
-						end
-						model.ack(id, fallback, request, false, math.max(0, model.revision))
-					end
-				end)
-			end)
+			require(script.Net).Set.Fire(id, kind, boolValue, numberValue, stringValue, request)
 		end,
 	})
 	for id in defs do
@@ -223,28 +225,21 @@ function Settings.start(_ctx: any)
 		return framework().use(ref).state().extra or {}
 	end
 	local function receive(extra: any)
-		if type(extra.schema) == "table" then
-			for id, def in extra.schema do
-				if Schema.validateDefinition(def) and id == def.id and def.scope == "saved" then
-					local old = defs[id]
-					if old == nil or sameDefinition(old, def) then
-						defs[id] = table.clone(def)
-						local waiting = deferred[id]
-						if waiting and sameDefinition(waiting, def) then
-							hooks[id] = waiting.apply
-						end
-						deferred[id] = nil
-					end
-				end
-			end
-		end
-		model.snapshot(extra.values, extra.revision)
+		Registration.receive({
+			defs = defs,
+			hooks = hooks,
+			deferred = deferred,
+			model = model,
+			validate = Schema.validateDefinition,
+			same = sameDefinition,
+		}, extra)
 	end
 	receive(snapshot())
 	table.insert(cleanup, Charm.subscribe(snapshot, receive))
 	if config.flag then
 		local connection = framework().flags.onChanged(config.flag, function(on: boolean)
 			if not on then
+				sendQueue.cancel()
 				ui().close("Settings")
 			end
 		end)

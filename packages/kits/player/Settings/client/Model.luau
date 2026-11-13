@@ -2,8 +2,15 @@
 -- Optimistic drafts stay separate from authoritative values and monotonically ordered replies.
 local Model = {}
 function Model.new(defs: any, opts: any): any
-	local self: any =
-		{ revision = -1, confirmed = {}, drafts = {}, requests = {}, nextRequest = 0, status = "saved" }
+	local self: any = {
+		revision = -1,
+		confirmed = {},
+		drafts = {},
+		requests = {},
+		nextRequest = 0,
+		status = "saved",
+		generation = 0,
+	}
 	local serial = 0
 	local function default(id: string): any
 		return opts.default(defs[id])
@@ -44,11 +51,16 @@ function Model.new(defs: any, opts: any): any
 		end
 		serial += 1
 		local draft = { value = value, serial = serial }
+		local generation = self.generation
 		self.drafts[id] = draft
 		self.status = "saving"
 		notify(id, before)
 		opts.delay(opts.debounce, function()
-			if self.drafts[id] ~= draft or not opts.enabled() then
+			if self.drafts[id] ~= draft or generation ~= self.generation then
+				return
+			end
+			if not opts.enabled() then
+				self.cancel()
 				return
 			end
 			if self.nextRequest >= opts.maxRequest then
@@ -136,7 +148,24 @@ function Model.new(defs: any, opts: any): any
 			opts.changed(id, self.get(id))
 		end
 	end
+	function self.cancel()
+		local before = {}
+		for id in self.drafts do
+			before[id] = self.get(id)
+		end
+		self.generation += 1
+		self.drafts = {}
+		self.requests = {}
+		self.status = "saved"
+		if opts.cancelled then
+			opts.cancelled()
+		end
+		for id, value in before do
+			notify(id, value)
+		end
+	end
 	function self.destroy()
+		self.generation += 1
 		self.drafts = {}
 		self.requests = {}
 	end
