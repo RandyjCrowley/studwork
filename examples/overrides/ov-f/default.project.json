@@ -34,6 +34,15 @@
       },
       "Modules": {
         "$className": "Folder",
+        "Admin": {
+          "$className": "Folder",
+          "module": {
+            "$path": "../../../packages/kits/moderation/Admin/module.luau"
+          },
+          "client": {
+            "$path": "../../../packages/kits/moderation/Admin/client"
+          }
+        },
         "Badges": {
           "$className": "Folder",
           "module": {
@@ -91,6 +100,15 @@
             "$path": "../../../packages/kits/social/Mail/client"
           }
         },
+        "Moderation": {
+          "$className": "Folder",
+          "module": {
+            "$path": "../../../packages/kits/moderation/Moderation/module.luau"
+          },
+          "client": {
+            "$path": "../../../packages/kits/moderation/Moderation/client"
+          }
+        },
         "Notifications": {
           "$className": "Folder",
           "module": {
@@ -134,6 +152,15 @@
           },
           "client": {
             "$path": "../../../packages/kits/economy/Rebirth/client"
+          }
+        },
+        "Reports": {
+          "$className": "Folder",
+          "module": {
+            "$path": "../../../packages/kits/moderation/Reports/module.luau"
+          },
+          "client": {
+            "$path": "../../../packages/kits/moderation/Reports/client"
           }
         },
         "SessionLeaderboard": {
@@ -180,6 +207,9 @@
         "OvF": {
           "$path": "modules/ov-f/server"
         },
+        "Admin": {
+          "$path": "../../../packages/kits/moderation/Admin/server"
+        },
         "Badges": {
           "$path": "../../../packages/kits/engagement/Badges/server"
         },
@@ -201,6 +231,9 @@
         "Mail": {
           "$path": "../../../packages/kits/social/Mail/server"
         },
+        "Moderation": {
+          "$path": "../../../packages/kits/moderation/Moderation/server"
+        },
         "Notifications": {
           "$path": "../../../packages/kits/engagement/Notifications/server"
         },
@@ -215,6 +248,9 @@
         },
         "Rebirth": {
           "$path": "../../../packages/kits/economy/Rebirth/server"
+        },
+        "Reports": {
+          "$path": "../../../packages/kits/moderation/Reports/server"
         },
         "SessionLeaderboard": {
           "$path": "../../../examples/modules/session-leaderboard/server"
