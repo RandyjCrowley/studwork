@@ -257,7 +257,7 @@ In "Client side", add `"Quests.tracker"`, `"Quests.button"` and `"Goals.goal"` t
 No API change (no new `ctx` service, no framework event). Optional pointer in §16's kit table:
 
 ```markdown
-| **quests** | Quests, Goals | v1.8.0 kit modules; nothing in the framework names them ([quests](kits/quests.md)) |
+| **quests** | Quests, Goals | v1.8.0 kit modules; nothing in the framework names them (link: `kits/quests.md`) |
 ```
 
 ## 7. `--modules`: `tools/lune/KitModules.luau`, `tools/new-project`, `tools/new-game`, `templates/`
@@ -388,7 +388,7 @@ run's KITS-ALL median".
 
 ## 11. Indexes and the live checklist
 
-- `docs/framework/README.md` / `docs/README.md` kit index: add `[Quests and Goals](kits/quests.md)`.
+- `docs/framework/README.md` / `docs/README.md` kit index: add a "Quests and Goals" link to `kits/quests.md` (relative to the index file).
 - `docs/framework/getting-started.md` / `override-levels.md` if they list kit modules: add the two.
 - `CLAUDE.md` folder map: `quests: Quests Goals` in the kits line.
 - `docs/manual-qa.md`, "New in v1.8.0 (quests)":
