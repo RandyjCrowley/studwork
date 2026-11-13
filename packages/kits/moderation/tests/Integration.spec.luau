@@ -238,6 +238,29 @@ describe("Moderation through Admin's Run", function()
 		expect(env.run(owner, "warn", MOD, "Moderation.warn.rules").ok).toBe(true)
 	end)
 
+	it("Admin's refused-audit throttle is config.Admin.refusedAuditSeconds", function()
+		local env = boot({ config = { Admin = { refusedAuditSeconds = 60 } } })
+		local helper = env.add(HELPER)
+		local function count()
+			return #entries(env, function(e)
+				return e.status == "refused" and e.by == HELPER and e.action == "announce"
+			end)
+		end
+		expect(env.run(helper, "announce", nil, "Admin.announce.event").key).toBe(
+			"Admin.result.no_permission"
+		)
+		expect(env.run(helper, "announce", nil, "Admin.announce.event").key).toBe(
+			"Admin.result.no_permission"
+		)
+		expect(count()).toBe(1)
+		env.h:tick(61)
+		expect(env.run(helper, "announce", nil, "Admin.announce.event").key).toBe(
+			"Admin.result.no_permission"
+		)
+		expect(count()).toBe(2)
+		expect(I.Admin.config.defaults.refusedAuditSeconds).toBe(3600)
+	end)
+
 	it("refused staff requests are audited, once per staff member and action", function()
 		local env = boot()
 		local helper = env.add(HELPER)
@@ -290,6 +313,31 @@ describe("Moderation through Admin's Run", function()
 		expect(#grants).toBe(1)
 		expect(grants[1].by).toBe(OWNER)
 		expect(grants[1].target).toBe(PLAYER)
+		-- the sink keeps the amount and currency
+		expect(grants[1].amount).toBe(100)
+		expect(grants[1].currency).toBe("Coins")
+	end)
+
+	it("successful dataView and stopSpectate are audited too", function()
+		local env = boot()
+		local owner = env.add(OWNER)
+		env.add(PLAYER)
+		expect(env.run(owner, "dataView", PLAYER).ok).toBe(true)
+		expect(env.run(owner, "spectate", PLAYER).ok).toBe(true)
+		expect(env.run(owner, "stopSpectate").ok).toBe(true)
+		local list = env.audit()
+		local views = I.find(list, function(e)
+			return e.note == "Admin.action.dataView"
+		end)
+		expect(#views).toBe(1)
+		expect(views[1].status).toBe("ok")
+		expect(views[1].target).toBe(PLAYER)
+		expect(views[1].by).toBe(OWNER)
+		local stops = I.find(list, function(e)
+			return e.action == "spectate" and e.note == "Admin.action.stopSpectate"
+		end)
+		expect(#stops).toBe(1)
+		expect(stops[1].by).toBe(OWNER)
 	end)
 end)
 
@@ -314,6 +362,12 @@ describe("Reports through Admin's tab", function()
 		-- a forged row id is refused
 		expect(env.run(owner, "reports/claim", nil, "90001-1").key).toBe("Admin.result.invalid")
 		expect(env.run(owner, "reports/claim", nil, id).ok).toBe(true)
+		-- another staff member's claim of the same report: "claimed", with an English string
+		local admin = env.add(ADMIN)
+		expect(#env.fetch(admin, "reports", 1).rows).toBe(1)
+		local claimed = env.run(admin, "reports/claim", nil, id)
+		expect(claimed).toEqual({ ok = false, key = "Admin.result.claimed" })
+		expect(I.Admin.strings({})[claimed.key]).toBe("Someone else already claimed that")
 		-- resolve: the resolution and the note ride in text ("<preset>|<note>")
 		expect(env.run(owner, "reports/resolve", nil, id, nil, "Reports.resolution.bogus").key).toBe(
 			"Admin.result.invalid"
@@ -396,6 +450,24 @@ describe("Studio", function()
 		expect(b.kicked).never.toBe(nil)
 		expect(env.run(helper, "ban", 20, nil, 3600).key).toBe("Admin.result.no_permission")
 		expect(env.run(helper, "kick", 20, "Moderation.kick.generic").ok).toBe(true)
+	end)
+
+	it("a self-action is still refused; a target with a users entry keeps the rank rule", function()
+		local env = I.boot({ isStudio = true, users = { [22] = "helper", [23] = "admin" } })
+		local a = env.add(20)
+		local helper = env.add(22)
+		local admin = env.add(23)
+		-- self: Admin's pre-check and Moderation's own check
+		expect(env.run(a, "kick", 20, "Moderation.kick.generic").key).toBe("Admin.result.outranked")
+		expect(select(2, env.mod.kick(a, { by = a }))).toBe("outranked")
+		-- a listed admin (rank 300) outranks a listed helper (100), in Admin and in Moderation
+		expect(env.run(helper, "kick", 23, "Moderation.kick.generic").key).toBe("Admin.result.outranked")
+		expect(select(2, env.mod.kick(admin, { by = helper }))).toBe("outranked")
+		expect(admin.kicked).toBe(nil)
+		-- the Studio owner (studioRole, rank 400) may act on the listed admin
+		expect(env.run(a, "warn", 23, "Moderation.warn.rules").ok).toBe(true)
+		expect(env.admin.studioRoleOnly(20)).toBe(true)
+		expect(env.admin.studioRoleOnly(23)).toBe(false)
 	end)
 end)
 

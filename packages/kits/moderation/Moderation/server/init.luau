@@ -228,6 +228,9 @@ function Server.new(opts: any?): any
 			details = fields.details,
 			status = fields.status or "ok",
 			note = fields.note,
+			-- (Admin's grant through the audit sink) the amount and currency granted
+			amount = fields.amount,
+			currency = fields.currency,
 		}
 		audit.add(entry)
 		local frozen = table.freeze(table.clone(entry))
@@ -327,12 +330,22 @@ function Server.new(opts: any?): any
 		if act.kind ~= "staff" or act.remote then
 			return true, nil
 		end
-		-- Addendum E: in Studio everyone is staff with studioRole, so the rank rule is skipped there
-		if ctx.isStudio then
-			return true, nil
-		end
 		if uid == act.userId then
 			return false, "outranked"
+		end
+		-- Addendum E: in Studio everyone is staff with studioRole, so the rank rule is skipped for a
+		-- target whose role comes only from studioRole (Admin.studioRoleOnly); a target with a
+		-- ServerConfig users entry still uses the rank rule. Admin off: ServerConfig.Moderation.admins
+		-- targets stay outranked (below).
+		if ctx.isStudio and adminOn() then
+			local fn = ctx.deps[Admin].studioRoleOnly
+			if type(fn) ~= "function" then
+				return true, nil
+			end
+			local okOnly, only = pcall(fn, uid)
+			if okOnly and only == true then
+				return true, nil
+			end
 		end
 		if adminOn() then
 			local A = ctx.deps[Admin]

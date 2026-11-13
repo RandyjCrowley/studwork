@@ -15,8 +15,10 @@
 	           GetPlayers(), GetPlayerByUserId(id) (from fake.online, a { [userId] = player })
 	  test:    calls { { method, args } }, count(method), failNext(n, message?) (the next n
 	           Ban/Unban/GetBanHistory calls raise; default message is Roblox's transient form
-	           "HTTP failure for UserId <id>: Timedout"), bans (current bans by userId), history,
-	           setOnline(players)
+	           "HTTP failure for UserId <id>: Timedout"), recover() (drops the queued failures),
+	           bans (current bans by userId), history, setOnline(players)
+	  opts.online = fn(userId) -> player? (sims: one fake shared by several sim servers; a ban
+	           kicks the player wherever they are online)
 	  BanAsync validates like Roblox: UserIds 1..50 numbers, Duration an integer > 0 or -1,
 	  DisplayReason <= 400 and PrivateReason <= 1000 characters (raises a non-transient error).
 
@@ -110,6 +112,11 @@ function Fakes.players(opts: any?): any
 		fail.add(n, message)
 	end
 
+	-- the outage ends: every queued failure is dropped
+	function fake.recover()
+		table.clear(fail.queue)
+	end
+
 	function fake.count(method: string): number
 		local n = 0
 		for _, c in fake.calls do
@@ -125,6 +132,17 @@ function Fakes.players(opts: any?): any
 		for _, p in list do
 			fake.online[p.UserId] = p
 		end
+	end
+
+	-- (sims) opts.online(userId) -> player?: who is online anywhere in the universe (several sim
+	-- servers share one fake: a ban kicks the player wherever they are, like Roblox's BanAsync)
+	if type(o.online) == "function" then
+		local lookup = o.online
+		fake.online = setmetatable({}, {
+			__index = function(_, userId: any): any
+				return lookup(userId)
+			end,
+		})
 	end
 
 	local function record(method: string, args: any)

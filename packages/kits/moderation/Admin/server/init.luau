@@ -474,6 +474,17 @@ function Server.new(): any
 		return true, if def ~= nil then def.rank else 0
 	end
 
+	-- (design §12) true in Studio when the user's role comes only from config.studioRole (no
+	-- ServerConfig.Admin.users entry): the rank rule is skipped for such a target. Never yields.
+	function api.studioRoleOnly(userId: number): boolean
+		if not ctx.isStudio or not isUserId(userId) then
+			return false
+		end
+		local sc = if type(ctx.serverConfig) == "table" then ctx.serverConfig else {}
+		local users = if type(sc.users) == "table" then sc.users else {}
+		return roleDef(users[userId]) == nil
+	end
+
 	function api.onlineStaff(): { any }
 		local out = {}
 		if not isOn() then
@@ -655,7 +666,7 @@ function Server.new(): any
 		local key = `{staff.UserId}:{actionId}`
 		local now = ctx.now()
 		local last = refusedAt[key]
-		if last ~= nil and now - last < HOUR then
+		if last ~= nil and now - last < ctx.config.refusedAuditSeconds then
 			return
 		end
 		refusedAt[key] = now
@@ -1041,6 +1052,7 @@ function Server.new(): any
 			staff.ReplicationFocus = nil
 		end)
 		fire(staff, "Spectate", nil)
+		audit(staffRecord(staff, "spectate", { note = "Admin.action.stopSpectate" }))
 		return true, "done"
 	end
 
@@ -1120,6 +1132,7 @@ function Server.new(): any
 			return false, "not_found"
 		end
 		sendRows(staff, "data", 1, dataRows(target))
+		audit(staffRecord(staff, "custom", { target = targetUserId, note = "Admin.action.dataView" }))
 		return true, "done"
 	end
 
@@ -1245,12 +1258,13 @@ function Server.new(): any
 
 	-- self and equal/higher rank are refused; an unknown rank fails closed
 	local function rankAllows(staff: any, targetUserId: number): (boolean, string?)
-		-- (design §12) Studio: everyone is staff (studioRole), so the rank rule is skipped there
-		if ctx.isStudio then
-			return true, nil
-		end
 		if targetUserId == staff.UserId then
 			return false, "outranked"
+		end
+		-- (design §12) Studio: everyone is staff (studioRole), so the rank rule is skipped for a
+		-- target whose role comes only from studioRole; a ServerConfig users entry still counts
+		if api.studioRoleOnly(targetUserId) then
+			return true, nil
 		end
 		local ok, rank = api.rankOfUserId(targetUserId)
 		if not ok then

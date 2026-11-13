@@ -538,7 +538,7 @@ describe("refused built-in actions are audited (design §12)", function()
 end)
 
 describe("Studio (design §12)", function()
-	it("the rank rule is skipped: two Studio owners can act on each other and themselves", function()
+	it("the rank rule is skipped: two Studio owners can act on each other", function()
 		local h = H.boot({ isStudio = true })
 		local a, b = H.join(h, 1), H.join(h, 2)
 		H.run(h, a, "spectate", 2)

@@ -50,6 +50,8 @@ export type AuditEntry = {
 	status: "ok" | "pending" | "failed" | "refused",
 	note: string?, -- a strings key
 	details: string?, -- (added by the module builder) report details, JSON, at most audit.detailsMaxBytes
+	amount: number?, -- (added by the integration builder) Admin's grant: the amount granted
+	currency: string?, -- (added by the integration builder) Admin's grant: the currency id
 }
 
 export type BanOpts = {

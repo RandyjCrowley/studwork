@@ -228,6 +228,17 @@ function Panel.register(ext: any, deps: any)
 				else nil,
 			note = if type(rec.note) == "string" and #rec.note <= 64 then rec.note else nil,
 			seconds = if type(rec.seconds) == "number" then rec.seconds else nil,
+			-- Admin's grant: kept in the entry (a finite number, a short currency id)
+			amount = if type(rec.amount) == "number"
+					and rec.amount == rec.amount
+					and math.abs(rec.amount) < math.huge
+				then rec.amount
+				else nil,
+			currency = if type(rec.currency) == "string"
+					and string.match(rec.currency, "^[%w_]+$") ~= nil
+					and #rec.currency <= 32
+				then rec.currency
+				else nil,
 			status = if STATUSES[rec.status] then rec.status else "ok",
 		})
 	end)
