@@ -98,7 +98,11 @@ function Visuals.placeholder(): BasePart
 end
 function Visuals.bounds(root: any): (number, number)
 	if root:IsA("BasePart") then
-		return 0, root.Size.Y
+		local relative = root:GetPivot():ToObjectSpace(root.CFrame)
+		local height = math.abs(relative.RightVector.Y) * root.Size.X
+			+ math.abs(relative.UpVector.Y) * root.Size.Y
+			+ math.abs(relative.LookVector.Y) * root.Size.Z
+		return relative.Position.Y, height
 	end
 	local cf, size = root:GetBoundingBox()
 	return root:GetPivot():PointToObjectSpace(cf.Position).Y, size.Y
