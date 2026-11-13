@@ -123,6 +123,10 @@ Goals = {
 -- after the chain: ctx.deps[Goals].setNext(function(player) return { text = "game.next.rebirth", target = { tag = "RebirthPad" } } end)
 ```
 
+**A chain with different `check` and `target` shapes (as above) fails `tools/typecheck` in a strict
+`Balance.luau`** with "Table type ... not compatible". Annotate it with the kit's type first: [Typing a
+goal chain in a strict file](#typing-a-goal-chain-in-a-strict-file) has the same chain, typed.
+
 **Run `tools/format` after pasting any config** (then `tools/lint`): `tools/lint` runs `stylua --check`,
 and one-line tables that StyLua would wrap fail it with a large diff. The snippets above are already in
 the formatted shape; your own edits may not be.
@@ -136,16 +140,22 @@ already map both modules (`tools/sync-projects` writes the Rojo entries for ever
 change in `default.project.json`. Don't name your own module `Quests` or `Goals` (`tools/make-module
 Quests` would collide with the kit; the module names are taken).
 
-1. **List the modules.** In `src/shared/Config/init.luau`, add to `modules`, after the kit modules
-   you already have:
+1. **List the modules.** A project made with the default module list (`tools/new-game` or
+   `tools/new-project` without `--modules`; the template's `GameConfig.modules`, in order
+   `tools/lune/KitModules.luau` `ORDER`) already lists `Items`, `Rarity`, `Inventory`, `Economy`,
+   `Upgrades`, `Rebirth`, `Offline`, `Streak`, `Leaderboards`, `Badges`, `Notifications`, `Friends`,
+   `Mail`, `TextFilter` and `Plot`: **only `Quests` and `Goals` are missing**, so every source and
+   reward below already has its module. A project made with a `--modules` list lists just what that
+   list named (plus hard dependencies); check `src/shared/Config/init.luau`. In that file, add to
+   `modules`, after the kit modules you already have:
 
    ```lua
    require(Modules:WaitForChild("Quests"):WaitForChild("module")),
    require(Modules:WaitForChild("Goals"):WaitForChild("module")),
    ```
 
-   (`local Modules = ReplicatedStorage:WaitForChild("Modules")`; the file already has it.) Add
-   whatever the config you write needs: `Economy` for currency rewards and `currencyEarned`,
+   (`local Modules = ReplicatedStorage:WaitForChild("Modules")`; the file already has it.) If your
+   list is a subset, also add whatever the config you write needs: `Economy` for currency rewards and `currencyEarned`,
    `Inventory` and `Items` for items, `Rarity` and `Inventory` for roll rewards, `Rebirth`, `Streak`
    or `Leaderboards` for their sources. A module a config names but the game doesn't list is a boot
    error that names it.
@@ -163,7 +173,8 @@ Quests` would collide with the kit; the module names are taken).
    prints the real loaded order; copy that list into `EXPECTED` and rerun until it passes.
 4. **Write the config sections** in `src/shared/Config/Balance.luau`: `Quests = { ... }` and
    `Goals = { chain = { ... } }` (the Quick start and the rest of this page). With none, both boot
-   and do nothing.
+   and do nothing. Type a mixed goal chain before you paste it ([typing a goal chain](#typing-a-goal-chain-in-a-strict-file)),
+   and check every `widget` id you use (Goals config, "Check every widget id").
 5. **Analytics and strings.** List every goal's and quest's `funnel` step in
    `GameConfig.analytics.funnel` (a missing step logs a boot warning, below), and put your own
    text keys in `GameConfig.strings` ([string keys](#string-keys-and-namespaces)).
@@ -201,6 +212,35 @@ Quests` would collide with the kit; the module names are taken).
 | `sourcePollSeconds` | `5` | 1..60: how often a registered source without a `changed` signal is re-read, only for players with an active objective on it |
 | `rotatePerTick` | `10` | 1..100: players moved to a new period per framework tick after a reset (spreads the work; `progress` never deals, see [Periods](#periods-the-deal-and-rerolls)) |
 | `maxAmount` | `1000000` | the largest `amount` one `progress` call accepts |
+
+**A story chain, end to end** (`chains` and the quests it names; each step is a quest of kind
+`"chain"`, shown one at a time: the next step opens when the previous one is claimed):
+
+```lua
+Quests = {
+	quests = {
+		story1 = {
+			kind = "chain",
+			objectives = { { kind = "counter", key = "talkedToGuide", target = 1 } },
+			reward = { { kind = "currency", amount = 20 } },
+		},
+		story2 = {
+			kind = "chain",
+			objectives = { { kind = "counter", key = "coinTouched", target = 5 } },
+			reward = { { kind = "currency", amount = 30 } },
+		},
+		story3 = {
+			kind = "chain",
+			objectives = { { kind = "counter", key = "reachedTower", target = 1 } },
+			reward = { { kind = "currency", amount = 100 } },
+		},
+	},
+	chains = { story = { "story1", "story2", "story3" } },
+},
+-- game module: ctx.deps[Quests].progress(player, "talkedToGuide") when the player talks to the guide, and so on
+```
+
+(Mirrored by `packages/kits/quests/tests/QuestsDocChains.spec.luau`.)
 
 **Quest** (`quests[questId]`):
 
@@ -320,11 +360,11 @@ problem fails the boot (closed, like every boot error):
 - a reward `handler` nobody registered; an `item` that `Items.get` doesn't know; a `roll` table for
   which `Rarity.getOddsDetail(table, nil, 1)` is nil (unknown; `getOdds` is not used: it returns
   `{}` for an unknown id) or whose detail has `paid = true`; a reward module that isn't enabled;
-- a quest whose objectives are all `ack` (an acknowledge can't complete a quest on its own; and pair
-  an ack with a counter or source the server moves: **a quest with an `ack` objective plus an
-  already-met threshold completes on the ack alone**, because the ack is the only unmet objective, so
-  the ack never grants anything by itself and the claim still goes through the server, but the player
-  alone decides when the quest completes);
+- a quest whose objectives are all `ack` (an acknowledge can't complete a quest on its own). Pair an
+  ack with a counter or source the server moves. A quest with an `ack` objective plus an already-met
+  threshold completes on the ack alone, because the ack is the only unmet objective. The ack never
+  grants anything by itself and the claim still goes through the server, but the player alone decides
+  when the quest completes;
   `autoClaim = true` on a quest with an `ack` objective;
 - chains: a step id that isn't a quest (dangling), a step whose kind isn't `"chain"`, a `"chain"`
   quest in no chain or in two, an empty chain, a step listed twice;
@@ -671,7 +711,7 @@ at most one `extra.prog` string per player per `replicateSeconds`, and one fold 
   quest is active; Rewards waiting when `waiting` isn't empty). A row: title, objective lines with
   `value/target` bars, reward chips (every `roll` reward chip shows an Odds button, always visible,
   that opens the UI kit's Odds screen with `detail = extra.questOdds[table]`), Claim (complete), Reroll with the free count (daily slots), pin toggle, and "Resets in
-  h:mm" (from `endsAt` and server time; a daily or weekly row's `endsAt` is its set's in `extra.board`, an
+  h:mm" (or "Resets in {days}d {hours}h" from 24 h on; from `endsAt` and server time; a daily or weekly row's `endsAt` is its set's in `extra.board`, an
   event row's is the framework's `state.framework.activeEvents[event]`, since `list` rows carry no end time). Opened only by the player (the HUD button
   `"Quests.button"` or the game calling `open`); never opened automatically.
 - **HUD tracker** (widget `"Quests.tracker"`, slot `right`, order 5): up to `pinMax` pinned quests,
@@ -693,7 +733,7 @@ at most one `extra.prog` string per player per `replicateSeconds`, and one fold 
 `Quests.title` "Quests", `Quests.button` "Quests", `Quests.tab.daily` "Daily", `Quests.tab.weekly`
 "Weekly", `Quests.tab.chain` "Story", `Quests.tab.event` "Event", `Quests.tab.waiting` "Rewards waiting",
 `Quests.claim` "Claim", `Quests.claimed` "Claimed", `Quests.reroll` "Reroll",
-`Quests.rerollsLeft` "{n} free", `Quests.resetsIn` "Resets in {time}", `Quests.pin` "Track",
+`Quests.rerollsLeft` "{n} free", `Quests.resetsIn` "Resets in {time}", `Quests.resetsInDays` "Resets in {days}d {hours}h" (from 24 h on), `Quests.pin` "Track",
 `Quests.unpin` "Untrack", `Quests.locked` "Locked", `Quests.capReached` "Come back later",
 `Quests.progress` "{value}/{target}", `Quests.odds` "Odds", `Quests.empty` "No quests right now",
 `Quests.toast.completed` "Quest complete: {title}", `Quests.toast.claimed` "Reward claimed: {title}",
@@ -785,6 +825,12 @@ unrelated position (a spawn pad) just to get an arrow. For a "claim your first q
 board's HUD button with `widget = "Quests.button"` and say so in the goal's text
 (`"Open the Quests button and claim your first quest"`), since nothing else tells a new player where the
 board is.
+
+**Check every widget id.** A goal's `widget` (the pill's target) must equal the id of a
+widget the HUD registered (`"Quests.button"`, `"Economy.currency"`, `"Goals.goal"` ...; the list is
+`UI.widgets()`). Boot can't check it and the offline sim never renders the HUD, so a typo (`"Quest.button"`)
+shows only in Studio as a goal pill with no chevron: open a playtest and look at each widget goal
+once.
 
 **Validation at boot** (Goals' `start`, all problems together): a bad or duplicate id; a `check`
 that isn't exactly one of the forms; `quest` checks while Quests isn't enabled, or naming a quest
@@ -1113,13 +1159,13 @@ describe("first session", function()
 		local p = server:join(101)
 		assert(world:advanceUntil(function() return server:isLoaded(p) end, 30), "loaded")
 		local Goals = server:use("Goals")
-		expect(Goals.current(p).id).toBe("firstCoins") -- the pill shows the first goal at once
+		expect(Goals.current(p).id).toBe("firstCoins") -- the first goal is set on load: no world:advance needed
 
 		-- the player's first 3 minutes, scripted with what your game does on the server
 		server:use("Economy").grant(p, 25, "test")              -- picked up coins
 		world:advance(2)
 		server:action(p, "Goals", "ackGoal", "openBoard")        -- opened the quest board
-		server:use("Quests").progress(p, "talkedToGuide")       -- your counter
+		server:use("Quests").progress(p, "talkedToGuide")       -- your counter: the key that completes `story1`
 		world:advance(2)
 		server:action(p, "Quests", "claimQuest", "story1")
 		Goals.complete(p, "reachTower")                          -- your game's call

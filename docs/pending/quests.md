@@ -240,11 +240,6 @@ player's index stale and the next `progress` or tick rebuilds the whole index. T
 item rates; a game that adds items to a player every tick pays one rebuild per player per tick (the
 bench doesn't cover it). Batch item grants, or keep the `requires` lists short.
 
-### O25. The claim toast can cover the quest board's title bar
-
-Toasts are placed by the framework HUD's toast host (top centre, 96 px down), above open screens, so a
-"Reward claimed" toast briefly covers the board's title while it shows. Cosmetic; the board stays usable.
-
 ### O24. Studio shows warnings that are expected in an unpublished place
 
 In a place that isn't published (or has no Studio API access) the Output shows, none of it from the
@@ -256,6 +251,11 @@ attempts; using English` (the translator isn't reachable, text falls back to Eng
 engine's `ContentId: rbxassetid://203785492 failed due to: Asset type does not match requested type`
 at join (a Roblox default asset, also in an empty place). Publish the place and enable Studio access
 to API services to see the real data path; none of these is a kit bug.
+
+### O25. The claim toast can cover the quest board's title bar
+
+Toasts are placed by the framework HUD's toast host (top centre, 96 px down), above open screens, so a
+"Reward claimed" toast briefly covers the board's title while it shows. Cosmetic; the board stays usable.
 ```
 
 (Ids follow the last O-number in `docs/known-issues.md`; renumber if the other kit's pending file
@@ -875,3 +875,15 @@ Kit page (`docs/framework/kits/quests.md`), from the second dogfood and the fina
 - Review L3: an ack plus an already-met threshold completes on the ack (one sentence in the validation list).
 - Known issues O22 (L2), O23 (L5), O24 (Studio warnings) added to section 3; the outside-edits list at the top
   names `getting-started.md` and the `Missions` rename (L4).
+
+### polish
+
+Kit page (`docs/framework/kits/quests.md`) and specs only; all **fixed, not re-dogfooded** (the third dogfood's stuck points):
+- Add to an existing game, step 1: says a default-list project already lists Items, Rarity, Inventory, Economy, Upgrades, Rebirth, Offline, Streak, Leaderboards, Badges, Notifications, Friends, Mail, TextFilter and Plot (`tools/lune/KitModules.luau` `ORDER`, the new-game template) so only `Quests` and `Goals` are added; a `--modules` subset must add what its config needs. Fixed, not re-dogfooded.
+- Quick start (Goals snippet) and step 4: point to "Typing a goal chain in a strict file" where a mixed chain is shown. Fixed, not re-dogfooded.
+- Config: a three-step `chains` example next to the schema (mirrored by `tests/QuestsDocChains.spec.luau`, passes). Fixed, not re-dogfooded.
+- Testing your first session: the snippet was run as printed against `examples/quests-demo` (scratch copy, not committed): `Goals.current` needs no `world:advance` after `isLoaded`; the only failures were the demo's own ids (the counter key that completes `story1`), now said in a comment. Fixed, not re-dogfooded.
+- Goals config: "Check every widget id" (a typo shows only in Studio). Fixed, not re-dogfooded.
+- Strings list: `Quests.resetsInDays` added; the "Resets in h:mm" description mentions days. Review L-b. Fixed, not re-dogfooded.
+- Odds screen `def.id` fix: spec `tests/QuestsOdds.spec.luau` runs the real `openOdds` against a fake UI and fails with `local id = key` (review L-a). The O24/O25 order and the ack sentence of the validation list (L-c) are fixed.
+- Not reproduced: "tools/format needed two passes on Balance.luau" (see the polish report): one `tools/format` pass left `tools/lint` clean on a mangled copy of the dogfood `Balance.luau` and a second pass changed nothing.
