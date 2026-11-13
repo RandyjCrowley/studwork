@@ -1,14 +1,47 @@
 # Pending edits to shared/off-limits files: `carry` kit (v1.8.0)
 
-Written by the designer (round `v1.8-carry`); each builder appends only to its own lettered
-subsection under each file's heading, in the order given, so parallel builder commits don't
-conflict on the same hunk. The user's merge session applies every snippet below by hand (or with
-the tool named) after merging `feature/v1.8-carry` — **nothing in this file is applied by any
-agent in this round.**
+The designer and the design fixer wrote this file, for round `v1.8-carry`.
+- **Who writes:** each builder appends only to its own lettered subsection under each file's heading,
+  so parallel builder commits don't conflict on the same hunk.
+- **Who applies:** the user's merge session applies every snippet below by hand after merging
+  `feature/v1.8-carry`. **No agent in this round applies anything in this file**, except the two
+  tool/branch edits listed under "Edits made on the branch (not pending)".
 
-Merge order / owners: **A** = foundation builder, **B** = Carry builder, **C** = Movement
-builder, **D** = sims/bench builder. A builder with nothing to add to a given file's heading
-leaves its subsection empty (don't delete the heading).
+Merge order and owners:
+- **A** = foundation builder
+- **B** = Carry builder
+- **C** = Movement builder
+- **D** = sims/bench builder
+
+A builder with nothing to add under a heading leaves its subsection empty (don't delete the heading).
+
+---
+
+## Edits made on the branch (not pending): tool output and non-off-limits specs
+
+- **`tools/sync-projects` output** (`templates/**/default.project.json`, `examples/sandbox/*.project.json`,
+  `examples/carry/default.project.json`).
+  - **Why:** `tools/lint` runs `sync-projects --check`, and the tool maps every kit module into every
+    project. So once `packages/kits/carry/{Carry,Movement}/` exist, lint and the pre-commit hook fail
+    until the tool has run.
+  - **The rule** (this round's rule for parallel rounds): tool-generated edits to off-limits files are
+    allowed when lint requires them. That means tool output only, never hand edits, a re-run at merge,
+    and a listing here.
+  - **Who:** the **foundation builder (A)** runs `tools/sync-projects` for real, in its own worktree, in
+    the same commit that adds the module folders. Nobody hand-edits those JSON files. **The
+    orchestrator re-runs `tools/sync-projects` at the final merge** (and after merging the `quests`
+    round, if both land): a conflict in those files is resolved by re-running the tool, never by hand.
+  - **A lists in its report** the exact files the tool touched.
+- **`tools/lune/NewGame.spec.luau`:** `expect(#Modules.ORDER).toBe(15)` becomes `17`. The manifest
+  appends discovered kit modules that `KitModules.ORDER` doesn't list ("kit modules the template
+  doesn't list yet go last, alphabetically"), so Carry and Movement make it 17. This spec is **not**
+  off-limits: the foundation builder (A) edits it directly on its branch, in the module-folder
+  commit.
+  - If the `quests` round also adds modules, the merge reconciles the number: the count of every kit
+    module present.
+- **No change** to `tools/lune/KitModules.luau` (`ORDER`): extras sort last automatically, and Carry
+  and Movement have no ordering constraint. There is **no** `KitModules.spec.luau`; an earlier draft of
+  this file wrongly cited one.
 
 ---
 
@@ -18,22 +51,28 @@ leaves its subsection empty (don't delete the heading).
 
 ```markdown
 ### Added
-- `carry` kit (`packages/kits/carry/`): **Carry** (pick up, carry with one or more players, hand
-  off, throw-and-catch, drop rules, delivery zones) and **Movement** (a server-side movement
-  validator: speed cap, teleport cap, hazard/no-entry/checkpoint path sweep, ground raycast,
-  wall sweep, rise-speed cap; `startRun`/`endRun`, `teleport`/`exempt` for legitimate server
-  moves). Both are normal, additive kit modules; a game leaves either out with no effect on the
-  other. See [carry.md](docs/framework/kits/carry.md).
+- `carry` kit (`packages/kits/carry/`, see [carry.md](docs/framework/kits/carry.md)):
+  - **Carry:** objects carried by one or more players. The server drives them (anchored, CFrame
+    interpolated on Heartbeat, rate-clamped). Includes hand-off, throw-and-catch, join/leave, drop
+    rules, delivery zones (`Delivered` fires once per arming), a kill plane, the `carryPickUp` /
+    `carryDrop` / `carryHandOff` actions, and touch, keyboard and gamepad bindings.
+  - **Movement:** a server-side movement validator. It checks a sliding-window speed cap with
+    ping-aware lag allowance, a per-sample teleport cap, an analytic path sweep against tagged
+    `hazard`/`noEntry`/`checkpoint` volumes, a ground cast with a jump/fall envelope, a wall sweep and
+    a rise cap. Platform- and seat-relative motion, server-move anchors and respawn settling cover
+    legitimate moves. Also `startRun`/`endRun`, `teleport`/`exempt`, and a `log` (default) / `strike`
+    / `resetPosition` / `disqualifyRun` policy.
+  - Both are additive kit modules, and each works without the other. `useWorld` is a documented
+    kit-level test seam.
 ```
 
 ### B (Carry builder)
 
-(none expected — the CHANGELOG entry above already covers Carry; add a line only if the build
-changed the design's public surface.)
+(none expected; add a line only if the build changed the design's public surface.)
 
 ### C (Movement builder)
 
-(none expected, same reasoning.)
+(none expected, for the same reason.)
 
 ### D (sims/bench builder)
 
@@ -46,44 +85,92 @@ changed the design's public surface.)
 ### A (foundation)
 
 ```markdown
-## Carry drives carriables by CFrame, not Align* constraints (v1.8.0)
+## Carry drives carried objects anchored, by CFrame, interpolated on the shared ticker (v1.8.0)
 
-**Decision:** the server moves a carried object by setting its `CFrame` directly (from
-Heartbeat, through `ctx.lifecycle.onTick`) rather than with `AlignPosition`/`AlignOrientation`
-constraints toward a server-moved goal attachment.
+**Decision:** while carried, an object is anchored with `CanCollide` off.
+- The server computes a clamped target from the carriers' validated positions at 10 Hz.
+- It writes the object's CFrame (`PivotTo` for models) at `motionHz` (default 30) from
+  `ctx.lifecycle.onTick`, which runs on Heartbeat, interpolating between the last two targets.
+- On a drop the object is unanchored, then `SetNetworkOwner(nil)`. `CanCollide` returns after a short
+  grace. Once settled, the object is re-anchored.
+- `AlignPosition`/`AlignOrientation` are not used.
 
-**Why:** the carriable must stay server-owned (`SetNetworkOwner(nil)`) for its correctness
-guarantee (a client never decides where a carried object is) to mean anything. A server-owned,
-unanchored body driven by Align* constraints still costs a real physics step per object per
-frame with no correctness benefit over a direct CFrame set, while adding non-deterministic
-settle-time tuning (`MaxForce`, `Responsiveness`, `RigidityEnabled`) that makes the multi-carrier
-blend harder to spec deterministically for sims. CFrame-driving lets the blend
-(`Carry.targetCFrame`) be a pure, deterministic function of validated carrier samples, which the
-anti-cheat sims and the "no duplication" spec both rely on. Client-side wobble is purely cosmetic
-(a Transform offset that never replicates), matching hard rule 3.
+**Why:**
+- **Ownership:** anchored parts are always server-owned, so a client can never own a carried object.
+  `SetNetworkOwner` errors on anchored parts, so it is called only after unanchoring.
+- **No free fall:** an unanchored, non-colliding part driven at 10 Hz free-falls between writes (about
+  1 stud per 0.1 s, and through the floor on a server hitch), and clients see 10 Hz steps.
+  Interpolated writes on an anchored part do neither.
+- **Determinism:** Align* constraints need a simulated body, which costs a physics step per object,
+  and their settle time is non-deterministic. CFrame driving keeps the blend and clamp pure functions
+  that the sims assert on.
+- **Re-anchoring settled objects** stops characters from pushing or flinging them. A kill plane above
+  `FallenPartsDestroyHeight` returns any object that falls out, so the engine never destroys it.
 
-Docs relied on: network ownership
-(https://create.roblox.com/docs/physics/network-ownership), AlignPosition
-(https://create.roblox.com/docs/physics/constraints/align-position), AlignOrientation
-(https://create.roblox.com/docs/physics/constraints/align-orientation).
+Docs relied on:
+- network ownership: https://create.roblox.com/docs/physics/network-ownership
+- AlignPosition: https://create.roblox.com/docs/physics/constraints/align-position
+- AlignOrientation: https://create.roblox.com/docs/physics/constraints/align-orientation
+- RunService: https://create.roblox.com/docs/reference/engine/classes/RunService
+- Workspace (`FallenPartsDestroyHeight`): https://create.roblox.com/docs/reference/engine/classes/Workspace
+- streaming: https://create.roblox.com/docs/workspace/streaming
 
-## Movement computes speed from two server-observed positions, never a client-reported velocity (v1.8.0)
+## Movement derives every check from server-observed positions and its own clock; no Humanoid state is an exemption (v1.8.0)
 
-**Decision:** every Movement check (speed, teleport, rise-speed) derives from the delta between
-two samples of the character root's position, taken server-side, never from
-`AssemblyLinearVelocity` or any other client-influenced read.
+**Decision:**
+- **Positions only:** every check derives from the character root positions the server observes. It
+  never reads `AssemblyLinearVelocity` (client-set) and never treats a Humanoid state (`Seated`,
+  `Climbing`, `PlatformStanding`) as trusted, because the network owner runs the state machine.
+- **Clock:** time comes from the module's own monotonic clock (`os.clock`), not the ticker's nominal
+  `dt`.
+- **Speed:** a 4 s sliding window with a ping-aware lag allowance,
+  `clamp(ping + 0.15, 0.25, 0.75)` seconds.
+- **Teleports:** a per-sample cap sized for zero false positives. A short teleport past a tagged
+  volume is caught by an exact analytic path sweep.
+- **Seats:** exempt only with a server-side `SeatWeld` to the root, then checked relative to the seat.
+- **Climbing:** accepted only next to a `TrussPart` or a tagged climbable part.
+- **Platforms:** measured relative to the tagged platform's server CFrame.
+- **Server moves:** any server write to the root's CFrame opens an anchor, so other code (for example
+  Plot's spawn `PivotTo`) needs no knowledge of Movement.
 
-**Why:** a client that owns its character's physics (the normal case; see network ownership
-above) can set that character's velocity fields to whatever it likes; only the *position* the
-engine actually replicates each frame is something the server observes independently of what
-the client claims. Movement's anti-cheat guarantee ("the server never trusts a client-reported
-position beyond what the engine replicates") only holds if every derived quantity is computed
-from positions, not from a field a client-owned assembly can set directly.
+**Why:**
+- A client owns its character's physics and Humanoid state. Only the replicated position is
+  independent of what the client claims.
+- The ticker's `dt` is nominal and bursts after a hitch.
+- A per-sample speed rule without a lag term strikes real players on 300 ms connections, while the
+  window absorbs a freeze-then-catch-up and still catches a sustained 1.5x.
+- The design math was probed: 0 strikes for legitimate play with 0.5 s jitter spikes, and every
+  planted cheat caught (`docs/framework/kits/carry.md` "Worked numbers").
 
-Docs relied on: raycasting
-(https://create.roblox.com/docs/workspace/raycasting), `RunService` frame events
-(https://create.roblox.com/docs/reference/engine/classes/RunService), `HumanoidStateType`
-(https://create.roblox.com/docs/reference/engine/enums/HumanoidStateType).
+Docs relied on:
+- network ownership: https://create.roblox.com/docs/physics/network-ownership
+- Humanoid: https://create.roblox.com/docs/reference/engine/classes/Humanoid
+- `HumanoidStateType`: https://create.roblox.com/docs/reference/engine/enums/HumanoidStateType
+- Seat: https://create.roblox.com/docs/reference/engine/classes/Seat
+- `Player:GetNetworkPing`: https://create.roblox.com/docs/reference/engine/classes/Player
+- raycasting: https://create.roblox.com/docs/workspace/raycasting
+- WorldRoot (Blockcast): https://create.roblox.com/docs/reference/engine/classes/WorldRoot
+- collisions (collision groups): https://create.roblox.com/docs/workspace/collisions
+
+## The carry kit reads the world through a kit-owned `World` adapter (a test seam), not a framework change (v1.8.0)
+
+**Decision:**
+- **What the adapter covers:** Carry and Movement read characters, casts, tags, seats, ping and the
+  clock only through a `World` object.
+- **Live adapter:** the module's `shared/World.luau`. It fetches services lazily, under `pcall`,
+  never at load or in `init`.
+- **Fake adapter:** `packages/kits/carry/tests/FakeWorld.luau`, scriptable, and counting the engine
+  calls it receives.
+- **Installing a fake:** specs call `Carry.useWorld` / `Movement.useWorld`, a documented test seam.
+- **No harness change:** `Services.ALLOWED` and the harness are unchanged.
+
+**Why:**
+- **The harness has no world:** its Workspace is empty and it can't provide `CollectionService` or
+  `RunService`, so the anti-cheat sims need injected geometry, latency and characters.
+- **Nothing is special:** a kit-owned seam keeps the framework untouched, and any third-party module
+  could do the same.
+- **Default boots keep working:** lazy, `pcall`-guarded service access keeps "boot every module at
+  defaults" (`test-adopt`, new-game) working under the harness, where the module simply idles.
 ```
 
 ### B (Carry builder)
@@ -98,10 +185,9 @@ Docs relied on: raycasting
 
 ### A (foundation)
 
-No change needed: Carry and Movement add no framework-level (`StudWork`/`ctx`) surface, only
-kit-level API, config and replicated `extra` documented on their own kit page
-(`docs/framework/kits/carry.md`) per the existing pattern (Leaderboards, Badges etc. are not
-individually listed in module-reference.md either — only framework additions are). No edit here.
+No change needed. Carry and Movement add no framework-level (`StudWork`/`ctx`) surface: only kit API,
+config and replicated `extra`, documented on their kit page. Kits aren't listed individually in
+module-reference.md. `useWorld` is kit API, not a framework hook.
 
 ### B / C / D
 
@@ -113,48 +199,55 @@ individually listed in module-reference.md either — only framework additions a
 
 ### A (foundation)
 
-Add a new top-level section, after "## Engagement kit" (keeping the existing ones untouched),
-following the file's own format exactly:
+Add one new top-level section after "## Engagement kit", following the file's own format. **Both
+modules go under "## Carry kit"**, with kit folder `Carry` (`Modules.kitFolder("Movement") == "Carry"`).
 
 ```markdown
 ## Carry kit
 
 ### Carry
 
-- **api:** `registerCarriable(tag, def)`, `setDropRule(tag?, rules)`, `pickUp(player, object) ->
-  (boolean, reason?)`, `drop(player, object, reason?) -> boolean`, `handOff(player, object,
-  toPlayer) -> (boolean, reason?)`, `holders(object) -> { Player }`, `isCarrying(player) ->
-  (BasePart | Model)?`, `reportHazard(player, object)`.
-- **signals:** `PickedUp(player, object, slot)`, `Dropped(object, reason)`, `HandedOff(object,
-  from, to, thrown)`, `Delivered(object, carriers, timings)`.
-- **Uses:** Movement's `lastValid` and `signals.RunDisqualified`/`Strike` (optional; falls back to
-  the raw character root with Movement absent).
-- **Replicated `extra`:** `carry` (`setAll`; per-object carrier list, state, wobble seed).
-  **Save section:** `carry` (not replicated; empty by default, reserved for a future
-  delivery-counting integration).
-
-## Movement kit
+- **api:**
+  - setup: `registerCarriable(tag, def)`, `setDropRule(tag?, rules)`;
+  - actions on objects: `pickUp(player, object) -> (boolean, reason?)`, `drop(player, object) -> boolean`,
+    `handOff(player, object, toPlayer) -> (boolean, reason?)`, `releasePlayer(player, reason)`,
+    `reportHazard(player, object)`, `reset(object, cframe?) -> boolean`;
+  - reads: `holders(object) -> { Player }`, `isCarrying(player) -> Instance?`,
+    `objectOf(objectId) -> Instance?`, `stateOf(object) -> CarryState?`;
+  - test seam: `useWorld(world)`.
+- **actions (client):** `carryPickUp(objectId)`, `carryDrop(objectId)`, `carryHandOff(objectId, toUserId)`.
+- **signals:** `PickedUp(player, object, slot)`, `Dropped(object, reason, by?)`, `HandedOff(object,
+  from, to, thrown)`, `Delivered(object, zone, carriers, timings)`, `Returned(object, reason)`.
+- **Uses:** Movement (optional): `lastValid`, `velocity`, `signals.RunDisqualified`/`Strike`. Without
+  Movement it uses the raw root under Carry's own clamp.
+- **Replicated `extra`:** `carry:<objectId>` (`setAll`, one encoded string per object, set on state
+  changes only). **Save section:** none.
 
 ### Movement
 
-- **api:** `startRun(player, runId)`, `endRun(player, runId) -> (eligible, strikes)`,
-  `teleport(player, cframe)`, `exempt(player, seconds, reason)`, `strikes(player) -> { Strike }`,
-  `lastValid(player) -> CFrame`, `registerVolume(tag, kind)`, `setSpeedCap(player, studsPerSec?)`,
-  `setResponse(check, response)`, `registerPlatformSource(fn(part, time) -> Vector3)`.
-- **signals:** `Strike(player, reason, details)`, `RunDisqualified(player, runId, reason)`.
-- **Uses:** nothing (no dependencies; a general-purpose validator).
-- **Replicated `extra`:** `movement` (`set`, owning player only: `strikeCount`,
-  `lastStrikeReason`). **Save section:** none (in-memory only; resets on rejoin).
+- **api:**
+  - runs: `startRun(player, runId)`, `endRun(player, runId) -> (eligible, strikes)`;
+  - server moves: `teleport(player, cframe)`, `exempt(player, seconds?, reason)`;
+  - reads: `strikes(player) -> { Strike }`, `lastValid(player) -> (CFrame?, trusted)`,
+    `velocity(player) -> Vector3?`;
+  - setup: `registerVolume(tag, kind)`, `registerPlatformSource(fn)`, `setSpeedCap(player, studsPerSec?)`,
+    `setResponse(check, response)`;
+  - test seam: `useWorld(world)`.
+- **signals:** `Strike(player, reason, details)`, `RunDisqualified(player, runId, reason)`,
+  `VolumeCrossed(player, kind, volume)`.
+- **Uses:** nothing (a general-purpose validator).
+- **Replicated `extra`:** `movement` (`set`, owning player only, `"<strikeCount>|<lastReason>"`, set on
+  the first strike and later). **Save section:** none.
 ```
 
 ### B (Carry builder)
 
-(append nothing unless the built API's argument names/order differ from the design — then
-correct the Carry entry above in place and note the change in the build report, not here.)
+(If the built API's argument names or order differ from the design, correct the Carry entry above in
+place and note the change in the build report.)
 
 ### C (Movement builder)
 
-(same rule as B, for the Movement entry.)
+(The same rule as B, for the Movement entry.)
 
 ### D (sims/bench builder)
 
@@ -166,14 +259,13 @@ correct the Carry entry above in place and note the change in the build report, 
 
 ### A (foundation)
 
-No new lint rule is planned; Carry and Movement are expected to pass the existing `modules`,
-`remotes`, `special`, `numbers` and `textfilter` checks unmodified (see carry.md's per-module
-"Guardrails" sections for why). No edit here unless a builder finds a real gap.
+No new lint rule. Carry and Movement are expected to pass `modules`, `remotes`, `special`, `numbers`,
+`strings` and `textfilter` unmodified (carry.md, each module's "Guardrails").
 
 ### B / C / D
 
-(each: note here, with a proposed guardrails.md diff in a fenced block, only if an actual gap is
-found during the build — leave empty otherwise.)
+(If a real gap turns up during the build, note it here with a proposed diff in a fenced block.
+Otherwise leave this empty.)
 
 ---
 
@@ -181,13 +273,11 @@ found during the build — leave empty otherwise.)
 
 ### A (foundation)
 
-If this file exists and is an index of kit pages (not checked by the designer — off-limits to
-read-and-edit directly per the round rules; a builder should check and append a one-line link
-only if the file exists and has that shape):
+If the file exists and is an index of kit pages, append:
 
 ```markdown
-- [Carry](carry.md): carrying objects (single or multi-carrier), hand-offs, delivery zones, and
-  Movement, a server-side movement validator Carry optionally uses.
+- [Carry](carry.md): objects carried by one or more players (hand-off, throw and catch, drop rules,
+  delivery zones), and Movement, a server-side movement validator.
 ```
 
 ### B / C / D
@@ -201,35 +291,43 @@ only if the file exists and has that shape):
 ### A (foundation)
 
 ```markdown
-### Movement needs a registered platform source for moving-platform allowance (v1.8.0)
+### Movement can't see a teleport-and-back within one sample (v1.8.0)
 
-Without a game calling `Movement.registerPlatformSource`, a player standing on a moving platform
-gets no speed/teleport allowance for the platform's own motion, so a fast platform can strike a
-real player who is doing nothing wrong. This is a required integration step for any game with
-moving platforms and Movement enabled, not a silent gap: `docs/framework/kits/carry.md`
-"Platform allowance" says so explicitly. Workaround: register the source, or raise
-`config.Movement.speedCapSlack` enough to cover the platform's top speed if registering a source
-isn't feasible yet.
+Movement samples at `sampleHz` (10 Hz by default). A teleport out and back within 0.1 s leaves no
+trace in the samples. Raising `sampleHz` narrows that window, at a proportional tick cost.
 
-### A sub-`sampleSeconds` teleport-and-back is invisible to Movement (v1.8.0)
+### Short hops below Movement's teleport cap are caught only if they cross a tagged volume (v1.8.0)
 
-Movement samples at a fixed rate (`sampleHz`, default 10 Hz); a teleport out and back within one
-sample interval leaves no trace in the sampled history. Raising `sampleHz` narrows this window at
-a proportional tick-cost increase (see carry.md's Movement budget section). Not fixable by a
-smarter check: the information needed to catch it was never sampled.
+The per-sample teleport cap is sized so a real player on a 300 ms connection with jitter never
+strikes. That is about 14 studs per sample at the defaults (`docs/framework/kits/carry.md` "Worked
+numbers"). A single shorter hop is caught only if it crosses a `hazard`, `noEntry` or `checkpoint`
+volume (the path sweep is exact). Repeated hops add up in the 4 s speed window and are caught there.
+Tag the volumes that matter.
+
+### Movement content rules: server-side doors, tagged platforms, gravity (v1.8.0)
+
+- **Doors:** a door opened only on the client is still solid on the server, so walking through it is
+  a `wallSweep` strike. Open doors on the server, or make them non-colliding there.
+- **Platforms and conveyors:** a moving platform or conveyor must carry a `platform` volume tag to be
+  measured relatively. A client-simulated platform also needs `Movement.registerPlatformSource`.
+- **Gravity and forces:** low-gravity zones and custom forces (jump pads, knockback) must call
+  `Movement.exempt` or raise `arc.gravitySlack`.
 ```
 
 ### B (Carry builder)
 
-(append only a finding from the actual build that the design didn't anticipate.)
+(Append only a finding from the build that the design didn't anticipate.)
 
 ### C (Movement builder)
 
-(same.)
+(The same. If Studio shows `GetPropertyChangedSignal("CFrame")` firing for physics replication, add
+the fallback entry from carry.md "Engine facts Phase 1 must verify in Studio", item 1.)
 
 ### D (sims/bench builder)
 
-(same.)
+(The same. If the KITS-ALL+carry bench still misses ≤ 1.128 ms after two optimization passes, add the
+entry here with both numbers and the cadence knobs: `wallSweep.everySamples`, `groundCast.skipStuds`,
+`motionHz`, `sampleHz`.)
 
 ---
 
@@ -240,21 +338,24 @@ smarter check: the information needed to catch it was never sampled.
 ```markdown
 ## Carry kit (v1.8.0)
 
-- [ ] Two real players (a Local Server, not MCP) pick up a 2-carrier object together and walk it
-      to a delivery zone; the delivery fires once, for both carriers' credit.
-- [ ] A hand-off throw between two real players, including a missed catch (object becomes a plain
-      drop, pickable by anyone).
-- [ ] Touch controls (pick up / drop / hand-off) on a real phone or the Device Emulator at
-      667x375 and 926x428.
-- [ ] A real player on Studio's network simulator at 300 ms with jitter completes a normal run
-      with zero Movement strikes.
-- [ ] A moving platform with `Movement.registerPlatformSource` wired: riding it and jumping off
-      doesn't strike a real player.
+- [ ] Two real players on a Local Server pick up a 2-carrier object together and walk it into a
+      delivery zone. `Delivered` fires once, listing both carriers. Picking it up again is refused
+      until `Carry.reset`.
+- [ ] A throw between two real players, caught, and then a missed catch. A missed throw becomes a
+      plain drop that anyone can pick up, and it settles and re-anchors.
+- [ ] Touch controls on a phone or the Device Emulator at 667x375 and 926x428: the interact button
+      ("Pick up" / "Help carry" / "Drop"), the pass button and its target highlight, and the bottom
+      status chip.
+- [ ] A real player on Studio's network simulator at 300 ms with jitter completes a normal run (walk,
+      jump, fall off a ledge, ride a tagged moving platform, sit in a seat, respawn) with zero Movement
+      strikes.
+- [ ] A carried object looks smooth (no 10 Hz stepping) to a second client at 300 ms. A dropped
+      object pushed off the map comes back to its spawn.
 ```
 
 ### B / C / D
 
-(append a scenario only if the build surfaced one the design didn't foresee.)
+(Append a scenario only if the build turned up one the design didn't foresee.)
 
 ---
 
@@ -262,32 +363,20 @@ smarter check: the information needed to catch it was never sampled.
 
 ### A (foundation)
 
-Both tools validate `--modules` against `tools/lune/KitModules.luau`'s `ORDER`. Add `"Carry"` and
-`"Movement"` to `KitModules.ORDER` (after `"Plot"`, keeping dependency order — neither module
-depends on any other kit module, so appending at the end is correct) and to `KitModules.spec.luau`'s
-pinned count (currently `expect(#Modules.ORDER).toBe(15)` → `17`). No change to the tools'
-shell scripts themselves is needed; they read the manifest, they don't hardcode kit names.
+No change. Both tools validate `--modules` against the `KitModules` manifest, which auto-discovers
+every kit module. `"Carry"` and `"Movement"` are accepted as soon as their folders exist, and they
+sort last. The template's default module list (with no `--modules`) is every module of the manifest's
+`ORDER`, so new games and `test-adopt` boot Carry and Movement at their defaults:
+- Carry has no carriables, so it does nothing.
+- Movement uses `response = "log"`, and with no World under the harness it idles.
 
-```lua
--- tools/lune/KitModules.luau: KitModules.ORDER, append after "Plot"
-"Carry",
-"Movement",
-```
+**For the integration session:** the dogfood run adds the modules to a game by hand. That is a
+recorded stuck point, removed once `--modules` docs and examples name them.
 
-```lua
--- tools/lune/NewGame.spec.luau: the pinned count
-expect(#Modules.ORDER).toBe(17)  -- was 15; +Carry +Movement (v1.8.0)
-```
+### B / C / D
 
-### B (Carry builder)
-
-### C (Movement builder)
-
-### D (sims/bench builder)
-
-(note here if the actual module count or any other pinned list needs a different number than A
-anticipated — e.g. if a third module folder is added under `packages/kits/carry/` that the design
-didn't plan.)
+(Note here if the module count, or any other pinned list, needs a different number, for example
+because a third module folder was added.)
 
 ---
 
@@ -295,63 +384,39 @@ didn't plan.)
 
 ### A (foundation)
 
-Per `references/new-kit.md`: **`tools/sync-projects` generates the actual `*.project.json`
-Modules entries for every template and `examples/sandbox`** — do not hand-edit them. At merge,
-after the kit's module folders exist under `packages/kits/carry/{Carry,Movement}/`, re-run
-`tools/sync-projects` (writes the generated entries) and `tools/lint` (checks there's no drift)
-in the merged tree. This kit's own visible demo lives in a **kit-owned fixture game**
-(`examples/carry/`, since `examples/sandbox` is off-limits for this round — see
-design-plan.md's Phase-1 split for who builds it), not in the sandbox; `tools/sync-projects` maps
-every kit module into `examples/carry/` too, automatically, once the fixture's
-`default.project.json` exists (`references/new-kit.md` "What is automatic").
+The project JSON is generated by `tools/sync-projects` on the branch. That is tool output only, not
+a hand edit; see "Edits made on the branch" above. No sandbox **content** changes: the kit's visible
+demo is the kit-owned fixture `examples/carry/`, because `examples/sandbox` is off-limits. Its
+`servePort` is 34910, inside this round's 34900–34949.
 
-### B (Carry builder)
+To show the kit in the sandbox later (optional, for the integration session), add to the sandbox's
+`GameConfig.modules`:
 
-### C (Movement builder)
-
-### D (sims/bench builder)
-
-(list here any hand-written line in `examples/carry/default.project.json` that `sync-projects`
-doesn't generate on its own — e.g. the fixture's own `src/` Rojo mapping, which is NOT generated
-by that tool and must be written directly, inside this kit's own additive folder, not a
-shared/off-limits file.)
-
----
-
-## `docs/framework/kits/environments.md`, `docs/framework/testing.md`, other shared docs
-
-### A (foundation)
-
-No change needed: Carry and Movement's `flag` config keys and test harness usage follow the
-existing `environments.md`/`testing.md` patterns exactly (Leaderboards' `flag` key, `h:tick`,
-`h:action`), with nothing kit-specific to add to those shared pages.
+```lua
+-- examples/sandbox/src/shared/Config/init.luau: the `modules` list, after the Leaderboards line
+require(Modules:WaitForChild("Carry"):WaitForChild("module")),
+require(Modules:WaitForChild("Movement"):WaitForChild("module")),
+```
 
 ### B / C / D
 
-(append only if the build needs a framework testing surface these pages don't already document.)
+(D: list any line in `examples/carry/default.project.json` that `sync-projects` doesn't generate, such
+as the fixture's own `src/` mapping. That file is kit-owned, not off-limits.)
 
 ---
 
-## Bench variant list (`tools/lune/bench/replication.luau`)
-
-Per SKILL.md "Design traps" / "Bench variants all live in `tools/lune/bench/replication.luau`
-(`variants`, `tickFns`, `ORDER`); there is no plugin mechanism." This file is **not** in the
-off-limits list above, but it is shared across the whole repo (both parallel rounds could touch
-it), so the same append-only discipline applies here too, by convention, even though it isn't
-one of the explicitly off-limits files in `00_SHARED.md`.
+## Bench variants (`tools/lune/bench/replication.luau`)
 
 ### A (foundation)
 
-Bench variant plan (sized in design-plan.md "Bench variant plan"): a kit-owned
-`tools/lune/bench/CarryVariant.luau` (new, additive file — no edit needed to the shared file for
-the variant's own logic) plus **one additive line** registering it in `replication.luau`'s
-`variants`/`tickFns`/`ORDER` tables, written directly on the round branch (this file isn't listed
-as off-limits, so the sims/bench builder edits it directly, not through this pending file —
-listed here only so the orchestrator knows to check for a merge conflict with the `quests` round,
-which may also add a bench variant line in the same tables).
+The file isn't off-limits, but both rounds may add variants to it.
+- **The variants:** D adds the kit-owned `tools/lune/bench/CarryVariant.luau` (the KITS-ALL+carry,
+  CARRY-20x4 and MOVEMENT-50 variants; carry.md "Budget").
+- **The edit:** D adds an additive registration in `replication.luau`'s `variants`, `tickFns` and
+  `ORDER`, **directly on its branch**, and reports the exact lines, so the orchestrator can merge
+  around the `quests` round's own variant lines.
+- **The target:** KITS-ALL+carry ≤ **1.128 ms/tick** (Luau plus priced engine calls).
 
 ### B / C / D
 
-(sims/bench builder: edit `tools/lune/bench/replication.luau` directly in your own worktree; note
-the exact lines touched in your build report so the orchestrator can resolve a merge conflict
-with the `quests` round's own variant addition.)
+(D: the exact lines touched, and the first floor-only measurement.)
