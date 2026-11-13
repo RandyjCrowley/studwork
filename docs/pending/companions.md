@@ -79,7 +79,7 @@ public APIs; companions never introduce their own hidden roll modifier.
 
 ### Companions kit
 
-See [Companions](kits/companions.md) for saved equipment, following, bonuses, appearance hooks,
+See [Companions](../framework/kits/companions.md) for saved equipment, following, bonuses, appearance hooks,
 settings and screen overrides. It is a normal optional module using the existing public context.
 There are no new framework context members.
 
