@@ -45,11 +45,17 @@ changes.** The only test seam is kit-owned (see "The World seam").
 
 1. **List the modules.** `tools/new-project`/`tools/new-game` don't know about this kit yet (it
    shipped after them this round — see `docs/pending/carry.md` for the `--modules` line to add
-   later). Until then, add both names by hand to your game's `GameConfig.modules` list (alongside
-   whatever kits you already use), and to your boot spec's `EXPECTED` module list if you have one
-   (`tests/Boot.spec.luau` or similar — both `"Carry"` and `"Movement"` need to appear, since
-   they're two separate modules, not one "Carry kit" entry). Neither module needs a `dependsOn`
-   entry from your own game module unless your game code calls their APIs directly.
+   later). **Don't pass `Carry`/`Movement` to `tools/new-project --modules` yet: the flag is
+   silently accepted, but the generated boot spec's `EXPECTED` list omits them, so the project's
+   first commit fails its own pre-commit hook and `new-project` deletes the half-made project.**
+   Instead, generate the project WITHOUT these two names, then add both by hand: in
+   `src/shared/Config/init.luau`'s `GameConfig.modules` list (alongside whatever kits you already
+   use), and in your boot spec's `EXPECTED` module list (`src/server/Boot.spec.luau` in a
+   single-game project — exact path depends on your layout). Both `"Carry"` and `"Movement"` must
+   appear, since they're two separate modules, not one "Carry kit" entry. `tools/new-project`'s
+   generated `default.project.json` already Rojo-maps both module folders, so there's nothing to
+   add there. Neither module needs a `dependsOn` entry from your own game module unless your game
+   code calls their APIs directly (most carry games do, to react to `PickedUp`/`Delivered`).
 2. **Define a carriable.** Pick a CollectionService tag name (e.g. `"Couch"`) and add it to
    `config.Carry.carriables` in your `Balance.luau`:
    ```lua
@@ -67,20 +73,38 @@ changes.** The only test seam is kit-owned (see "The World seam").
 3. **Tag a delivery zone.** Tag any part `"CarryDelivery"` (the `deliveryTag` default — override
    it in config if you want a different name). No other wiring needed; Carry tests every
    `carried` object against every tagged zone each logic tick (see "Delivery").
-4. **Wire a timed run (Movement).** `Movement.startRun(player, runId)` when the attempt begins
-   (e.g. when a carrier first picks up the couch), `Movement.endRun(player, runId)` when it ends
-   (e.g. on `Delivered`), and check the returned `eligible` boolean before counting the run.
-   **Important: at the shipped defaults every check's `response` is `"log"`, which means
-   `endRun.eligible` is always `true`** — Movement only starts affecting anything once you set
-   `config.Movement.responses` for the checks you want enforced (e.g.
-   `responses = { teleport = "disqualifyRun", speed = "disqualifyRun" }`). See "Response policy"
-   below for exactly what each response level does.
+4. **Wire a timed run (Movement).** Connect `ctx.deps[Carry].signals.PickedUp:Connect(function(player)
+   Movement.startRun(player, runId) end)` and `ctx.deps[Carry].signals.Delivered:Connect(function(object,
+   zone, carriers) for _, p in carriers do local eligible, strikes = Movement.endRun(p, runId) ...
+   end end)` — **run state is per player**, so with N carriers you `startRun`/`endRun` once per
+   carrier, and `endRun` returns `(eligible: boolean, strikes: { Strike })`. **Important: at the
+   shipped defaults every check's `response` is `"log"`, which means `endRun.eligible` is always
+   `true`** — Movement only starts affecting anything once you set `config.Movement.responses` for
+   the checks you want enforced (e.g. `responses = { teleport = "disqualifyRun", speed =
+   "disqualifyRun" }`). See "Response policy" below for exactly what each response level does.
+   **A disqualified carrier is released by Carry and never reaches `Delivered`,** so your game's
+   `endRun` for that player never gets called by the `Delivered` path above — call it directly
+   from `Movement.signals.RunDisqualified` instead (or from `Carry.signals.Dropped` when
+   `reason == "disqualified"`), so every started run is eventually ended.
 5. **Testing your own wiring.** The kit's own `FakeWorld` (`packages/kits/carry/tests/`) isn't
-   Rojo-mapped and isn't a public API — don't require it from game code. To spec your own
-   delivery/run logic under Lune, implement the small amount of the `World` type (see "The World
-   seam") your test actually exercises and install it with `Carry.useWorld(yourFake)` /
-   `Movement.useWorld(yourFake)` inside a `StudWork.test.harness` spec; both modules idle safely
-   with no adapter installed otherwise (default boot under the harness, no error).
+   Rojo-mapped and isn't a public API — don't require it from game code, but reading its source
+   is a reasonable reference for writing your own. A spec that exercises an actual delivery needs
+   most of the `World` type (see "The World seam") — roughly two dozen members across both
+   modules, not a small subset: `clock`, `players` (must return a plain **array** of `Player`,
+   not the harness's userId-keyed map — convert it), `rootOf`, `humanoidFacts`, `seatOf`, `ping`,
+   `gravity`, `killY`, `cast`, `blockcast`, `boundsOf`, `surfaceVelocityOf`, `tagged`,
+   `onTagAdded`/`onTagRemoved`, `onCharacter`, `onServerMove`, `setCFrame`, `setRootCFrame`,
+   `anchor`/`unanchor`, `setCollide`, `setCollisionGroup`, `velocityOf`, `setVelocity`,
+   `setWalkSpeed`, `setAttribute`, `kick`. **Contract for `onCharacter`: your fake must call
+   `fn("added", character)` for every player already present when a module subscribes** (most
+   naturally: synchronously, right when `onCharacter` is called) **or Movement never produces a
+   sample for that player**, and every Carry action then refuses with `"untrusted"` or
+   `"noCharacter"` with no further log line — this is the single most common stuck point writing
+   a fake `World`. Install your fake with `Carry.useWorld(yourFake)` / `Movement.useWorld(yourFake)`
+   inside a `StudWork.test.harness` spec; both modules idle safely with no adapter installed
+   otherwise (default boot under the harness, no error). To assert on a game module's own
+   replicated data from the same spec, read `h:state(player).modules.<YourGameModule>.data.<field>`
+   (the harness's state-reading convention, not specific to this kit).
 
 ## The World seam (both modules; a deliberate, kit-owned test seam)
 

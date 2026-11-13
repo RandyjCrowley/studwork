@@ -26,6 +26,21 @@ behavior instead of the current collision-group default. Both fixed directly in 
 "Quickstart" section after the doc-URL list) and in this file's `decisions.md` snippet above.
 Neither needed a pending entry since `carry.md` isn't off-limits.
 
+Dogfood iteration 2 (confirming the fix; max 2 iterations per the studwork-round skill, stopped
+here) got a working game but found 8 more stuck points, 6 new. Fixed directly in the quickstart
+without a 3rd dogfood round (factual, unambiguous corrections, each verified against the actual
+dogfood transcript): the `--modules` `tools/new-project` bug (see the `--modules` section below
+— a real tooling bug, not a doc gap, documented there for whoever adds `--modules` support);
+corrected file paths (`src/shared/Config/init.luau`, `src/server/Boot.spec.luau`, not the
+generic names originally written); named the actual signals (`Carry.signals.PickedUp`/
+`Delivered`) and the per-carrier `startRun`/`endRun` pattern with `endRun`'s real return shape;
+added the `RunDisqualified` handling note (a disqualified carrier never reaches `Delivered`);
+corrected the "small amount of the World type" claim to the real ~24-member list, with the
+`onCharacter("added", ...)` contract spelled out (the single most common stuck point writing a
+fake `World`) and the `players()` array-vs-map note; added the harness replicated-data read
+path. These are "fixed, not re-dogfooded a third time" per the skill's rule — the final report
+lists them as such.
+
 ---
 
 ## Edits made on the branch (not pending): tool output and non-off-limits specs
@@ -408,15 +423,30 @@ fixed-timestep lifecycle primitive, would remove that, but it is a small part of
 
 ### A (foundation)
 
-No change. Both tools validate `--modules` against the `KitModules` manifest, which auto-discovers
-every kit module. `"Carry"` and `"Movement"` are accepted as soon as their folders exist, and they
-sort last. The template's default module list (with no `--modules`) is every module of the manifest's
+Both tools validate `--modules` against the `KitModules` manifest, which auto-discovers every
+kit module, and `"Carry"`/`"Movement"` are accepted as soon as their folders exist. **Dogfood
+iteration 2 found this is a real, reproducible bug, not just an untested path:** passing
+`--modules ...,Carry,Movement` to `tools/new-project` generates a `GameConfig.modules` list that
+correctly includes both names, but generates the boot spec's `EXPECTED` list WITHOUT them. The
+project's first commit then fails its own pre-commit hook
+(`expected {..., Carry, Movement, ...} to equal {..., ...}`) and `new-project` deletes the
+half-made project — a silent, total failure from the user's point of view (no project is left to
+fix). **Fix for whoever adds `--modules` support for this kit:** find wherever the boot-spec
+`EXPECTED` list is generated (likely from a narrower/stale list than `KitModules`'s own
+discovery) and make it track the same manifest `tools/new-project` itself already uses to accept
+the flag, or generate `EXPECTED` from the same `--modules` argument list directly. Add a
+regression test: `tools/new-project <tmp> --modules Economy,Carry,Movement` must succeed and
+produce a boot spec listing all three.
+
+The template's default module list (with no `--modules`) is every module of the manifest's
 `ORDER`, so new games and `test-adopt` boot Carry and Movement at their defaults:
 - Carry has no carriables, so it does nothing.
 - Movement uses `response = "log"`, and with no World under the harness it idles.
 
-**For the integration session:** the dogfood run adds the modules to a game by hand. That is a
-recorded stuck point, removed once `--modules` docs and examples name them.
+**For the integration session:** the dogfood runs added the modules to a game by hand (per the
+bug above, `--modules` can't be used for Carry/Movement yet even after this kit is registered in
+the template). That is a recorded stuck point, removed once the `EXPECTED`-generation bug above
+is fixed and the quickstart's warning against using `--modules` for these two names is removed.
 
 ### B / C / D
 
