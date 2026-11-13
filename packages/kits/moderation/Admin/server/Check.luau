@@ -185,6 +185,23 @@ function Check.tabDef(def: any): { string }
 					table.insert(errors, "TabDef.rowActions[" .. i .. "]: { id, permission, labelKey, run }")
 				else
 					checkCommon(ra, `TabDef.rowActions[{i}]`, errors)
+					for _, field in { "presets", "notes" } do
+						local v = ra[field]
+						local okList = v == nil or type(v) == "table"
+						if type(v) == "table" then
+							for _, k in v do
+								if type(k) ~= "string" or #k > 64 or string.find(k, "|", 1, true) ~= nil then
+									okList = false
+								end
+							end
+						end
+						if not okList then
+							table.insert(
+								errors,
+								`TabDef.rowActions[{i}].{field}: a list of strings keys (no "|")`
+							)
+						end
+					end
 				end
 			end
 		end

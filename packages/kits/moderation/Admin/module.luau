@@ -29,7 +29,10 @@ export type ActionArgs = {
 	preset: string?,
 	duration: number?,
 	text: string?,
-	-- (M18) the grant action's amount and currency ride in `duration` / `preset` on the wire
+	-- (M18) the grant action's amount and currency ride in `duration` / `preset` on the wire;
+	-- an action that takes an amount gets it here (1..config.Admin.grant.max), not in `duration`
+	amount: number?,
+	note: string?, -- a row action's picked note key (RowAction.notes)
 }
 
 -- A panel action (registerAction). `id` matches [%w_]{1,32}; `labelKey` is a strings key.
@@ -47,10 +50,15 @@ export type ActionDef = {
 export type Cell = string | number | boolean
 export type Row = { [string]: Cell }
 
+-- (design §11) a row action may offer choices: `presets` (strings keys, e.g. resolutions) and
+-- `notes` (preset note keys). The panel sends the picked ones; run gets args.preset / args.note.
+-- Admin checks only isStaff + can(permission) before run (the module API run calls counts).
 export type RowAction = {
 	id: string,
 	permission: string,
 	labelKey: string,
+	presets: { string }?,
+	notes: { string }?,
 	run: (staff: Player, rowId: string, args: ActionArgs) -> (boolean, string?),
 }
 
@@ -74,6 +82,8 @@ export type AuditRecord = {
 	note: string?,
 	seconds: number?,
 	status: "ok" | "pending" | "failed" | "refused",
+	amount: number?, -- the grant action: the amount and the currency given
+	currency: string?,
 }
 
 -- One configured role (config.Admin.roles[name]).
@@ -111,6 +121,8 @@ export type API = {
 	isStaff: (player: Player) -> boolean,
 	permissions: (player: Player) -> { string },
 	rankOf: (player: Player) -> number,
+	-- (design §12) the role's caps; {} for non-staff (owner/admin: none)
+	limitsOf: (staff: Player) -> { maxBanSeconds: number?, maxMuteSeconds: number? },
 	rankOfUserId: (userId: number) -> (boolean, number),
 	onlineStaff: () -> { Player },
 	signals: { StaffJoined: any },
@@ -124,6 +136,11 @@ export type Extensions = {
 	registerDataView: (id: string, fn: (target: Player) -> { [string]: Cell }) -> (),
 	onStaffMove: (fn: (staff: Player, target: Player, kind: "to" | "bring") -> ()) -> (),
 	registerAuditSink: (fn: (entry: AuditRecord) -> ()) -> (),
+	-- (added by the Admin builder) the "public" text filter Admin runs free panel text through
+	-- (announcements, an action's `freeText`). Admin depends only on Economy, so a module that has
+	-- TextFilter (Moderation) registers it; without one, free text is refused ("no_filter").
+	-- fn returns (true, the broadcast string) or (false, reason).
+	registerTextFilter: (fn: (author: Player, text: string) -> (boolean, string?)) -> (),
 }
 
 -- The client API (StudWork.use(Admin) on the client).
@@ -260,6 +277,16 @@ return StudWork.defineModule({
 			["Admin.panel.amount"] = "Amount",
 			["Admin.panel.currency"] = "Currency",
 			["Admin.panel.confirm"] = "Confirm",
+			["Admin.panel.confirmAgain"] = "Tap again to confirm",
+			["Admin.panel.pickAction"] = "Pick an action",
+			["Admin.panel.pickPlayer"] = "Pick a player first",
+			["Admin.panel.pickReason"] = "Pick a reason",
+			["Admin.panel.pickDuration"] = "Pick a duration",
+			["Admin.panel.pickAmount"] = "Type an amount",
+			["Admin.panel.pickNote"] = "Pick a note",
+			["Admin.panel.note"] = "Note",
+			["Admin.value.yes"] = "Yes",
+			["Admin.value.no"] = "No",
 			["Admin.panel.cancel"] = "Cancel",
 			["Admin.panel.previous"] = "Previous",
 			["Admin.panel.next"] = "Next",
