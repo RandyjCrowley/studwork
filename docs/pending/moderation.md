@@ -18,14 +18,20 @@ merges it at release time and deletes this file. The kit page is
     roles through `GroupService:GetRolesInGroupAsync`, cached and budgeted), a staff panel delivered
     only to staff (Players, Announce, Data tabs; teleport, spectate, announce, shutdown, grant
     currency), per-staff rate limits, extensions other modules use to add permissions, actions,
-    tabs, data views and an audit sink. Studio: everyone is staff; live: nobody unless configured.
-  - **Moderation**: `ban`/`unban` through `Players:BanAsync`/`UnbanAsync` (a failed ban kicks
-    locally and is retried from a shared pending list), `history`, `kick` (cross-server through
+    tabs, data views and an audit sink. `allow` (permission plus per-staff limits) and
+    `rankOfUserId` (rank of an absent user). Studio: everyone is staff; live: nobody unless
+    configured.
+  - **Moderation**: `ban`/`unban` through `Players:BanAsync`/`UnbanAsync` (a transient failure
+    kicks locally and goes to a per-user pending entry with a sequence number and a lease, found
+    through a sorted map index; other errors fail), `history`, `kick` (cross-server through
     `ctx.data.messages`), `serverBan`, `mute`/`unmute` (text chat `CanSend`, optional voice),
     `warn`, offence ladders with decaying strikes (`punish`), an automatic hook (`report`) bounded
-    to warn/mute/kick, and a retained audit log in `ctx.data.shared`.
+    to warn/mute/kick, `record` for other kit modules' audit entries, and a retained audit log
+    chunked per server in `ctx.data.shared`. Every mutating call takes a required actor
+    (`by = Player | "server" | "console" | "system"`).
   - **Reports**: a mobile-first report screen, rate limits per reporter, pair and target, merged
-    duplicates, filtered notes, reporters visible to staff only, the staff queue as an Admin tab,
+    duplicates, filtered unattributed notes, reporter ids only for `reports.reporters` staff, no
+    reports about the viewer or higher staff, the staff queue (a sorted map index) as an Admin tab,
     optional auto-action through Moderation (off by default), the block prompt after a report.
 - `ctx.services.get` allows `GroupService` and `TextChatService` (module-api §24.1).
 ```
@@ -64,6 +70,31 @@ merges it at release time and deletes this file. The kit page is
   positive in a heuristic must not cost a player their account access.
 - **The panel's code ships in the server part** and is cloned into staff PlayerGuis only, so
   non-staff clients never receive staff UI or the action list.
+- **The actor is required** (`by = Player | "server" | "console" | "system"`; `nil` raises). A
+  forgotten argument must never mean "trusted": that would give any forwarded client request
+  owner power with no rank check or limits.
+- **Fail closed on rank.** A target outside this server gets its rank from
+  `Admin.rankOfUserId` (users map, then group lookup); if that fails, the action is refused
+  (`"unknown_rank"`), so a moderator can't act on an offline admin.
+- **No hot shared keys.** `ctx.data.shared` has only `update`, so every "read" is a full write and
+  `return nil` deletes. The audit is chunked per server (`a/<day>/<job8>/<seq>`, 100 entries) with
+  a day directory and a small per-target index; pending bans and open reports are per-user keys
+  found through sorted map indexes (`range`/`get` are reads). One global key per day or per queue
+  would exceed the 4 MB value limit and the per-key write rate in a large game.
+- **Pending entries carry `kind`, `seq` and a lease.** An unban replaces a pending ban in the same
+  write, retries apply only the latest `seq`, and only the lease holder retries, so a late retry
+  can't re-ban an unbanned player and an incident doesn't make every server call `BanAsync`.
+- **Only transient `BanAsync` errors are retried** (`"failure for UserId"`, timeout, HTTP);
+  anything else (banning disabled, bad input) fails at once, so nothing is "pending" forever.
+- **Free text is filtered at submission or refused**, including private reasons (the raw text
+  goes only to `BanAsync`'s `PrivateReason`); context and data-view strings must be keys. Staff are
+  players too, and "staff only" is not an exemption from Roblox's filtering rule.
+- **Reporter ids need `reports.reporters`** (owner, admin), and nobody sees reports about
+  themselves or higher staff, so a reported helper can't retaliate.
+- **Anti-cheat thresholds may live in `ServerConfig.Moderation.autoSources`**: everything in
+  `config.*` replicates to clients.
+- **Client requests are §9 actions**, not `handleEvent` events: actions are scoped per module (no
+  global name clash) and `h:action` reaches them in specs.
 ```
 
 ## known-issues entries (`docs/known-issues.md`)
@@ -79,15 +110,40 @@ merges it at release time and deletes this file. The kit page is
 - **Voice mute is unverified live** (`AudioDeviceInput` access list from the server).
 - **No numeric rate limits documented** for `BanAsync`, `GetBanHistoryAsync` or group lookups; the kit
   backs off and budgets, but the right budget is unknown.
-- `Not verified live` additions: real ban modal, alt propagation, device block, cross-server
-  latency, real group ranks, voice mute, `CanSend` under platform chat, the panel on phones.
+- **No read on `ctx.data.shared`.** The kit's "reads" of shared keys (the audit day directory,
+  the per-target audit index, `bans/p/<userId>`, `r/t/<userId>`) are `update`s returning `old`,
+  i.e. full writes that spend the per-server DataStore budget player saves also use. The kit avoids
+  polling them (sorted map indexes instead) and rate-limits audit reads (one per 5 s per staff,
+  cached 30 s). Proposed framework fix: `ctx.data.shared.get(key)` (module-api §24.3 below).
+- **Per-staff limits are per server.** `actionsPerMinute` and `bansPerHour` live in one server's
+  memory; a staff member who hops servers gets a fresh count. Bans are also recorded in the staff
+  member's own audit index (`a/u/<staffUserId>`), so a spree shows up in one place.
+- **Sorted map index entries expire.** The `pending` and `queue` indexes use a 7-day expiry. A
+  pending entry is renewed while it is retried; an open report not touched for 7 days drops out of
+  the queue index although its per-target key remains (it reappears on the next report of that
+  target).
+- **"sent" means queued.** A cross-server message waits for the owning server's ping (one per 6 s
+  per profile) or its next autosave (minutes); a kick older than `kickMaxAgeSeconds` (600 s) on
+  arrival is dropped and audited `"failed"`.
+- **Private reasons need TextFilter.** Free text, `privateReason` included, is refused without
+  TextFilter, so a game without it bans with presets only.
+- **The console is anonymous.** Every kit console command runs as `by = "console"`; the audit
+  can't tell who typed it.
+- **Fixed numbers outside config:** audit chunk size (100), buffer cap (500), `privateReason` audit
+  cut (300), `details` cap (200 B), audit read rate (1 per 5 s, cache 30 s), one refused system
+  audit per (target, source) per hour, 5 cross-server messages per target per hour, the 5 s
+  shutdown budget, the 7-day index expiry, the 60 s index scan. They are design constants, not
+  balance numbers; move any that games need to tune into config later (additive).
+- `Not verified live` additions: which real `BanAsync` errors are transient, real ban modal,
+  alt propagation, device block, cross-server latency, real group ranks, voice mute, `CanSend`
+  under platform chat, the panel on phones.
 
 ## module-reference additions (`docs/framework/module-reference.md`)
 
 - `ctx.services.get(name)` row: add `GroupService`, `TextChatService` to the allowed list (v1.8.0).
 - "Config keys added in v1.8.0": `config.Admin`, `config.Moderation`, `config.Reports` (link the kit
   page); `ServerConfig.Admin` (`users`, `groups`), `ServerConfig.Moderation.admins`,
-  `ServerConfig.Reports.admins` (server-only).
+  `ServerConfig.Moderation.autoSources`, `ServerConfig.Reports.admins` (server-only).
 
 ## kit-contract additions (`docs/framework/kit-contract.md`)
 
@@ -96,10 +152,15 @@ merges it at release time and deletes this file. The kit page is
 
 ### Admin
 
-- **api:** `can(player, permission) -> boolean`, `roleOf(player) -> string?`, `isStaff(player) ->
-  boolean`, `permissions(player) -> { string }` (frozen), `onlineStaff() -> { Player }`.
+- **api:** `can(player, permission) -> boolean` (pure check), `allow(staff, permission) ->
+  (boolean, reason?)` (check plus per-staff limits; `"no_permission"`, `"rate_limited"`,
+  `"disabled"`), `rankOfUserId(userId) -> (ok, rank)` (yields; 0 = not staff), `roleOf(player) ->
+  string?`, `isStaff(player) -> boolean`, `permissions(player) -> { string }` (frozen),
+  `onlineStaff() -> { Player }`.
 - **extensions (init):** `registerPermission(name, { roles? })`, `registerAction(ActionDef)`,
-  `registerTab(TabDef)`, `registerDataView(id, fn(target) -> { [string]: string | number | boolean })`,
+  `registerTab(TabDef)` (ActionDef args `{ preset?, duration?, text?, amount? }`),
+  `registerDataView(id, fn(target) -> { [string]: number | boolean | string })` (strings must be
+  declared keys),
   `onStaffMove(fn(staff, target, "to" | "bring"))`, `registerAuditSink(fn(entry))`.
 - **signals:** `StaffJoined(player, role)`. **Uses:** Economy (optional, grant action),
   `ctx.services` (`GroupService`, `Players`).
@@ -110,12 +171,18 @@ merges it at release time and deletes this file. The kit page is
 
 - **api (actions yield):** `ban(target, opts)`, `unban(userId, opts)`, `history(userId, opts)`,
   `kick(target, opts)`, `serverBan(target, opts)`, `mute(target, opts)`, `unmute(target, opts)`,
-  `isMuted(player) -> (boolean, untilTs?)`, `warn(target, opts)`, `punish(target, offense, opts)`,
-  `report(player, source, severity, details?) -> boolean` (never yields), `audit(opts)`; each
-  mutating call takes `opts.by: Player? | "system"` and returns `(ok, statusOrReason)`.
+  `isMuted(player) -> (boolean, untilTs?)`, `warn(target, opts)`, `punish(target, offense, opts)
+  -> (ok, step, status)`, `report(target, source, severity, details?) -> boolean` (never yields;
+  target a Player or user id), `audit(opts)`, `record(entry, { by })` (whitelisted actions); each
+  mutating call takes a required `opts.by: Player | "server" | "console" | "system"` (`nil`
+  raises) and returns `(ok, statusOrReason)`. Statuses: `"banned"`/`"unbanned"`/`"pending"`;
+  `"done"` (here) or `"sent"` (queued cross-server). Reasons: `"no_permission"`, `"outranked"`,
+  `"unknown_rank"`, `"invalid"`, `"disabled"`, `"rate_limited"`, `"too_long_for_role"`,
+  `"failed"`, `"unavailable"`.
 - **signals:** `Actioned(entry)`, `Muted(player, untilTs?)`, `Banned(userId, seconds)`.
 - **Uses:** Admin's extensions (actions, Audit tab, audit sink), TextFilter (free messages),
-  `ctx.data.shared` (`audit/*`, `bans/pending`), `ctx.data.messages`, `ctx.services` (`Players`,
+  `ctx.data.shared` (`a/<day>/<job8>/<seq>`, `a/<day>/d`, `a/u/<userId>`, `bans/p/<userId>`),
+  `ctx.data.sortedMap("pending")`, `ctx.data.messages`, `ctx.services` (`Players`,
   `TextChatService`).
 - **Replicated `extra`:** `muted` (own player). **Save section:** `moderation`, not replicated.
 
@@ -126,9 +193,10 @@ merges it at release time and deletes this file. The kit page is
   `registerContext(fn(targetUserId, target?) -> table?)` (also an extension).
 - **signals:** `Submitted(reportId, targetUserId, category)`, `Resolved(reportId, resolution)` (never
   a reporter id).
-- **Uses:** Admin (`registerTab`), Moderation (`report` for autoAction, audit entry on resolve),
-  TextFilter (notes), `ctx.data.shared` (`reports/*`).
-- **Replicated `extra`:** the recently-left list (setAll, `{ userId, name }`). **Save section:**
+- **Uses:** Admin (`registerTab`, `allow`, rank for the viewer rules), Moderation (`report` for
+  autoAction, `record` on claim and resolve), TextFilter (notes), `ctx.data.shared`
+  (`r/t/<userId>`), `ctx.data.sortedMap("queue")`. Reporter ids only for `reports.reporters`.
+- **Replicated `extra`:** `recent` (setAll, `{ userId, name }`). **Save section:**
   `reports`, not replicated.
 - **Client:** `open(targetUserId?)`, `recent()`; screen `"Report"`.
 ```
@@ -162,6 +230,15 @@ page list.
 - A console permission hook (e.g. `ctx.console.setAuthorizer(fn(player, command) -> boolean)`, one
   module at most) would let Admin's roles govern the framework's own console commands.
 - Neither is in this release; the kit documents its fallbacks instead.
+
+### 24.3 Proposed, not done: `ctx.data.shared.get(key)`
+
+- `ctx.data.shared` has only `update`; a read is `update(key, function(old) return old end)`, a full
+  DataStore write (and `return nil` deletes the key). A `get(key) -> (ok, value?)` backed by
+  `GetAsync` (cached briefly, budgeted like sorted maps) would let a module read a shared key
+  without writing it.
+- The moderation kit works around it with sorted map indexes and rate-limited audit reads; with
+  `get` it could drop those writes. Not in this release.
 ```
 
 ## `--modules` lines (`tools/lune/KitModules.luau`)
@@ -221,16 +298,31 @@ line if the check is built.
 
 - `packages/framework/server/Services.luau`: `GroupService = true`, `TextChatService = true` in
   `Services.ALLOWED` (and the Services spec count, if it pins the list). Why: §24.1. No other
-  framework or UI kit file changes.
+  framework or UI kit file changes (`ctx.data.shared.get`, §24.3, is a proposal only).
 - Generated: the `*.project.json` Modules entries from `tools/sync-projects` once the module
   folders exist.
 
 ## Open notes for the implementers
 
-- The success status strings of `kick`, `mute`, `unmute`, `warn` and `serverBan` aren't fixed by the
-  design (only `ban`/`unban`: `"banned"`/`"pending"`). Suggested: `"done"` when applied here,
-  `"sent"` when delivered through `ctx.data.messages`; the kit page avoids naming them.
-- How Moderation counts Admin's `limits` (`actionsPerMinute`, `bansPerHour`) isn't in Admin's frozen
-  api (`can` is a boolean); the page states the limits apply to staff actions, with
-  `"rate_limited"`, and none apply with Admin off.
-- The replicated key name of Reports' recently-left list isn't fixed (the page says only "setAll").
+Settled by the design's addenda (the page now names them): success statuses (`"done"`/`"sent"`,
+`"banned"`/`"unbanned"`/`"pending"`, `punish`'s third value), per-staff limits through
+`Admin.allow`, the recently-left key (`recent`), RemoteScopes, the reduce-motion rule.
+
+Still open (the frozen design doesn't decide; the page flags them):
+
+- **`audit.maxPerDay`** from the first draft has no meaning with chunked writes; the page drops it.
+  If a per-server daily cap is wanted, it needs a new key.
+- **`Reports.retentionDays`**: resolved reports are now audit entries only (no `reports/done`
+  keys), so audit retention governs them; the key has nothing left to do unless it caps how long
+  an untouched open report stays.
+- **Role `maxMuteSeconds` defaults** aren't given; the page leaves every role without one
+  (`mute.maxSeconds` caps) and suggests 3600 for `helper`.
+- **Grant currency list**: the design says "a currency preset list from config" without a key name;
+  the target type isn't fixed (the page says `"player"`, since `Economy.grant` takes a Player). Paid
+  currencies (`compliance.paidCurrencies`) should be refused unless listed.
+- **The retention sweep's timing** isn't fixed (once per day per server with jitter is enough).
+- **`queue()` return shape**: the index holds a small summary; whether `queue` reads each
+  `r/t/<userId>` key (a write per key, see known issues) or returns summaries isn't fixed.
+- **A failed pending write**: when `BanAsync` and the shared store fail together, the status
+  should be `"failed"` (not `"pending"`), with a local `serverBan` kept; not stated in the design.
+- **Mute through a message**: whether `untilTs` counts from the send time or delivery isn't fixed.
