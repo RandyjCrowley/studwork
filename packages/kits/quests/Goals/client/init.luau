@@ -18,8 +18,9 @@
 	pointer runs on Heartbeat but does work at most every `pointer.updateSeconds`.
 
 	Engine access goes through one environment built in `start` (`defaultEnv`). Under Lune, where
-	those services don't exist, `Goals._setEnv(env)` (specs only) injects fakes; without one the
-	pill still registers and the pointer stays off.
+	those services don't exist, `Goals._setEnv(env)` (specs only) injects fakes (also `env.state`
+	and `env.subscribe` in place of StudWork.Client.state and Charm.subscribe); without one the
+	pill still registers (when the UI kit loads) and the pointer stays off.
 ]]
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -377,9 +378,13 @@ function Goals.start(_context: any)
 		beam:destroy()
 		arrow:destroy()
 	end)
-	local Charm = require(ReplicatedStorage:WaitForChild("Packages"):WaitForChild("Charm")) :: any
 	setCurrent(readView())
-	table.insert(cleanups, Charm.subscribe(readView, setCurrent))
+	local subscribe = env.subscribe
+	if subscribe == nil then
+		local Charm = require(ReplicatedStorage:WaitForChild("Packages"):WaitForChild("Charm")) :: any
+		subscribe = Charm.subscribe
+	end
+	table.insert(cleanups, subscribe(readView, setCurrent))
 	if env.heartbeat then
 		table.insert(cleanups, env.heartbeat(step))
 	end
