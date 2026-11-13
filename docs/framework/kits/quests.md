@@ -32,7 +32,8 @@ themselves. There is no Robux anywhere in this kit: no paid rerolls, skips or pa
 
 ## Quick start
 
-`GameConfig.modules` gets `Quests` (and `Economy` here, because a reward and an objective use it):
+`GameConfig.modules` gets `Quests` (and `Economy` here, because a reward and an objective use it; in an
+existing game follow [Add Quests and Goals to an existing game](#add-quests-and-goals-to-an-existing-game)):
 
 ```lua
 -- GameConfig.config (Balance.luau)
@@ -65,6 +66,50 @@ Goals = { chain = {
 -- game module: Goals.complete(player, "buyUpgrade") when the upgrade is bought
 -- after the chain: Goals.setNext(function(player) return { text = "game.next.rebirth", target = { tag = "RebirthPad" } } end)
 ```
+
+## Add Quests and Goals to an existing game
+
+**Manual step until the generators list the kit.** `tools/new-game --modules` and `tools/new-project
+--modules` don't include `Quests` and `Goals` yet (the line to add is in the release notes), so a
+game made before that, or with a `--modules` list without them, adds them by hand. The project files
+already map both modules (`tools/sync-projects` writes the Rojo entries for every kit); nothing to
+change in `default.project.json`. Don't name your own module `Quests` or `Goals` (`tools/make-module
+Quests` would collide with the kit; the module names are taken).
+
+1. **List the modules.** In `src/shared/Config/init.luau`, add to `modules`, after the kit modules
+   you already have:
+
+   ```lua
+   require(Modules:WaitForChild("Quests"):WaitForChild("module")),
+   require(Modules:WaitForChild("Goals"):WaitForChild("module")),
+   ```
+
+   (`local Modules = ReplicatedStorage:WaitForChild("Modules")`; the file already has it.) Add
+   whatever the config you write needs: `Economy` for currency rewards and `currencyEarned`,
+   `Inventory` and `Items` for items, `Rarity` and `Inventory` for roll rewards, `Rebirth`, `Streak`
+   or `Leaderboards` for their sources. A module a config names but the game doesn't list is a boot
+   error that names it.
+2. **Tell the game module.** In `modules/<your-game>/module.luau`, add the two requires to
+   `dependsOn` (boot fails if the game drops them, and they load before your module) or to
+   `optional` (guard with `ctx.isEnabled`): `require(KitDefs:WaitForChild("Quests"):WaitForChild("module"))`
+   and the same for `Goals`. You need this to call `ctx.deps[Quests]` / `ctx.deps[Goals]`
+   (`Quests.progress`, `Goals.complete`, `setNext`) from your server part; a module you don't depend
+   on can't be used.
+3. **Fix the boot spec.** `src/server/Boot.spec.luau` lists every module in load order. Add
+   `"Quests"` and `"Goals"` to `EXPECTED` before the game's own module (the last entry); if the order
+   is off the failing spec prints the real one, copy it.
+4. **Write the config sections** in `src/shared/Config/Balance.luau`: `Quests = { ... }` and
+   `Goals = { chain = { ... } }` (the Quick start and the rest of this page). With none, both boot
+   and do nothing.
+5. **Analytics and strings.** List every goal's and quest's `funnel` step in
+   `GameConfig.analytics.funnel` (a missing step logs a boot warning, below), and put your own
+   text keys in `GameConfig.strings` ([string keys](#string-keys-and-namespaces)).
+6. **Calls from your game:** `Quests.progress(player, key)` for your counters, `Goals.complete` for
+   `call` goals, `Goals.setNext` for the "what's next" after the chain.
+7. **The HUD.** If the template's client passes `nextGoal` to `Client.Hud.mount`, remove it or turn the
+   pill off ([`Game.nextGoal` and the Goals pill](#gamenextgoal-and-the-goals-pill)).
+8. **Run** `tools/test`, `tools/typecheck <game>` and `tools/lint`. A mixed goal chain in a strict
+   `Balance.luau` needs a type ([typing a goal chain](#typing-a-goal-chain-in-a-strict-file)).
 
 ---
 
@@ -164,6 +209,37 @@ game just uses counters (`progress`).
   The claim tx is not a purchase and spends nothing, so Compliance treats the roll as free, and the
   paid-random and luck guardrails stay in force for every other roll. A custom handler that spends a
   paid currency is refused by Economy as everywhere else.
+
+**A chest-roll quest, and a reward that rolls a table.** Rarity fires no signal for a roll; the
+chest roll is a client action on Rarity (`actions.roll(tableId)`), and a game can't hook it. Two
+ways to make "open a chest" a quest, both server-side:
+
+- *Count what the roll grants.* A roll with `grant = true` adds the item to Inventory, and Inventory's
+  `ItemAdded` feeds the built-in `itemCollected` source (one per copy, optionally filtered by
+  `item` or `rarity`; quest rewards are excluded):
+  `{ kind = "source", source = "itemCollected", target = 3, label = "game.objective.openChests" }`.
+  It counts every item that arrives, not only rolls; add `params = { rarity = "Rare" }` (needs
+  `Items`) to narrow it.
+- *Count your own roll.* When the game rolls in its own server code (a priced chest action in the
+  game module), call the counter in the same place; `progress` is safe inside a transaction:
+  `Quests.progress(player, "chestOpened")` with `{ kind = "counter", key = "chestOpened", target = 3 }`.
+
+To make a quest's **reward** a Rarity roll, use a `roll` reward on a **free** table (no `paid`, no
+`cost`); Rarity and Inventory must be in `modules`:
+
+```lua
+Rarity = { rarityTables = { ChestRoll = { entries = {
+	{ itemId = "gem", weight = 70 }, { itemId = "star", weight = 25 }, { itemId = "comet", weight = 5 },
+} } } },
+Quests = { quests = {
+	openChests = { kind = "daily", title = "game.quest.openChests",
+		objectives = { { kind = "counter", key = "chestOpened", target = 3, label = "game.objective.openChests" } },
+		reward = { { kind = "roll", table = "ChestRoll" } } },
+} },
+```
+
+The claim rolls once, at luck 1, and the board shows an Odds button on the chip. A table with a
+`cost` or `paid = true` is a boot error.
 
 ### Config validation (at boot)
 
@@ -489,6 +565,8 @@ Section `quests`, version 1, **not replicated** (`replicate = false`; the client
   list = { { q, s, k?, cap?, p? } }, waiting = { { q, k, p } }, pins = { questId } }`. Sent only when the
   structure changes (deal, claim, reroll, grant, pin, completion). Titles, objective targets and
   rewards are not sent: the client reads them from the module's config, which it already has.
+  `list` rows have no `endsAt`; the client takes an event quest's end from the framework's
+  replicated `activeEvents`.
 - `extra.prog` **(contract)**: `{ [questId] = { numbers } }`, the live values including pending
   progress, coalesced to at most one send per `replicateSeconds`. Only quests that changed get a new
   table (the others keep their identity), so the framework's diff touches one small array per
@@ -515,7 +593,8 @@ most one `extra.prog` send per player per second, and one fold tx per player per
   quest is active; Rewards waiting when `waiting` isn't empty). A row: title, objective lines with
   `value/target` bars, reward chips (every `roll` reward chip shows an Odds button, always visible,
   that opens the UI kit's Odds screen with `detail = extra.questOdds[table]`), Claim (complete), Reroll with the free count (daily slots), pin toggle, and "Resets in
-  h:mm" (from `endsAt` and server time). Opened only by the player (the HUD button
+  h:mm" (from `endsAt` and server time; a daily or weekly row's `endsAt` is its set's in `extra.board`, an
+  event row's is the framework's `state.framework.activeEvents[event]`, since `list` rows carry no end time). Opened only by the player (the HUD button
   `"Quests.button"` or the game calling `open`); never opened automatically.
 - **HUD tracker** (widget `"Quests.tracker"`, slot `right`, order 5): up to `pinMax` pinned quests,
   one line each with a bar; a complete one shows a claim hint; tapping a line opens the board. Not
@@ -612,8 +691,8 @@ config `Quests.quest.<id>` = the id. A game rewords any of them in `GameConfig.s
 | `id` | required | `^[%w_]{1,32}$`, unique in the chain |
 | `text` | `"Goals.goal.<id>"` | the pill's string key (English default = the id; set the wording in `GameConfig.strings`) |
 | `check` | required | one of: `{ quest = id, on = "complete" \| "claimed" }` (default `"complete"`; needs Quests), `{ quest = id, objective = n }` (that objective reached its target; needs Quests), `{ source = name, atLeast = number, params? }` (a value source: `currency`, `rebirths`, `streakDay`, `itemOwned` built in, or registered), `{ call = true }` (the game calls `Goals.complete`), `{ ack = true }` (the client sends `ackGoal(id)` while it is the current goal: "open the shop") |
-| `target` | none | the world target: `{ tag = "<CollectionService tag>" }` (the nearest tagged instance to the character), `{ path = "Workspace.Map.Shop" }` (resolved with `FindFirstChild` from the root), `{ position = { x, y, z } }`, or `{ picker = "<name>" }` (a client function registered with `registerPicker`, e.g. "the nearest open crate") |
-| `fallback` | none | `{ x, y, z }`: where to point when the target isn't streamed in and was never seen on this client |
+| `target` | none | the world target: `{ tag = "<CollectionService tag>" }` (the nearest tagged instance to the character), `{ path = "Workspace.Map.Shop" }` (resolved with `FindFirstChild` from the root), `{ position = { 0, 3, 0 } }` or `{ position = { x = 0, y = 3, z = 0 } }` (three finite numbers, array or named), or `{ picker = "<name>" }` (a client function registered with `registerPicker`, e.g. "the nearest open crate") |
+| `fallback` | none | a position, `{ x, y, z }` or `{ x = , y = , z = }` (same two forms): where to point when the target isn't streamed in and was never seen on this client |
 | `widget` | none | a HUD widget id (`"Economy.currency"`): the pill shows a chevron toward that widget's slot (from `UI.widgets()`); no world beam unless `target` is set too |
 | `funnel` | none | an analytics funnel step, logged once per player when the goal is done |
 
@@ -622,8 +701,9 @@ Any goal may also be completed by `Goals.complete` (a game call), whatever its `
 **Validation at boot** (Goals' `start`, all problems together): a bad or duplicate id; a `check`
 that isn't exactly one of the forms; `quest` checks while Quests isn't enabled, or naming a quest
 Quests doesn't have, or an objective index it doesn't have; an unknown source or a built-in whose
-module is off; a non-finite `atLeast`; a `target` that isn't one of the forms; a non-numeric position;
-more than 20 goals.
+module is off; a non-finite `atLeast`; a `target` that isn't one of the forms; a position that isn't three numbers (array or named `x`, `y`, `z`);
+more than 20 goals. A goal whose `funnel` step isn't in `GameConfig.analytics.funnel` is a boot
+**warning**, not an error ([Funnel steps](#funnel-steps)).
 
 ## How the chain moves
 
@@ -649,6 +729,45 @@ more than 20 goals.
   (new goals added later are for new players; a veteran isn't sent back to a tutorial).
 - Goals never grant rewards. A goal can point at a quest, which has its own reward and claim.
 
+### Typing a goal chain in a strict file
+
+A chain whose goals use different `check` and `target` shapes makes a strict `Balance.luau` report
+"Table type ... not compatible" when it is written inline in a table whose type is inferred. Annotate
+the chain with the kit's type; it is a list of `Goal` whose `check` and `target` fields are all
+optional:
+
+```lua
+--!strict
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local GoalTypes = require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("Goals"):WaitForChild("shared"):WaitForChild("Types"))
+
+local CHAIN: GoalTypes.Chain = {
+	{ id = "firstCoins", check = { source = "currency", atLeast = 50 }, target = { tag = "CoinSpot" }, funnel = "FirstCoins" },
+	{ id = "openShop", check = { ack = true }, widget = "Quests.button" },
+	{ id = "reachTower", check = { call = true }, target = { position = { x = 0, y = 3, z = 0 } }, fallback = { 0, 3, 0 } },
+}
+-- then:  Goals = { chain = CHAIN }
+```
+
+`Types` also exports `Goal`, `Check`, `Target`, `Position` (array or named) and `Config`. A cast
+(`:: { any }`) also works but turns off every check of the chain.
+
+### `Game.nextGoal` and the Goals pill
+
+The scaffolded client (`src/client/Main.client.luau`) passes `nextGoal` to `Client.Hud.mount`, which
+draws the framework's `"Game.nextGoal"` pill ("Next: rebirth at 1.2K"). With Goals on there are two
+pills. Pick one:
+
+- **Keep Goals' pill, remove the scaffold's:** delete the `nextGoal = function(): string? ... end,`
+  entry from the `Client.Hud.mount({ ... })` call, then delete what only it used or `tools/lint` fails
+  on unused variables: in the scaffold that is `rebirthCost`, `economy` (with the `EconomyDef`
+  require) and `PRIMARY`; keep `rebirth` and `Balance` if the Rebirth button or the Rarity/Upgrades code
+  still use them. Run `tools/lint`; it names every unused local.
+- **Keep the scaffold's pill, hide Goals':** `client.hud.widgets["Goals.goal"] = false` in
+  `GameConfig.client.hud`.
+- **Or just hide the framework's:** `client.hud.widgets["Game.nextGoal"] = false` (the `nextGoal`
+  function stays but nothing draws it).
+
 ## API (server)
 
 - `current(player) -> GoalView?` **(contract)**: frozen, nil when hidden by the flag, before load,
@@ -665,7 +784,7 @@ more than 20 goals.
   validated the same way; errors when invalid or after the first player loaded (call it in `start`).
 - `setNext(fn: (player) -> NextGoal?)`: the "what's next" provider, `NextGoal = { text: string,
   args: { [string]: any }?, target: Target?, widget: string? }` (`text` a string key; wire-safe values
-  only: positions as `{ x, y, z }`). Must not yield; an error counts as nil and is logged once per
+  only: a position is the array `{ x, y, z }` or the named form; the wire carries the array). Must not yield; an error counts as nil and is logged once per
   minute. A second call replaces the provider. Every `text` it can return (`"game.next.rebirth"`)
   must be in `GameConfig.strings`, or the framework warns about a missing key.
 - `skip(player, hidden: boolean) -> boolean` **(contract)**: the player's "hide goals" setting
@@ -688,9 +807,11 @@ more than 20 goals.
 
 Each goal's `funnel` step is logged with `ctx.analytics.funnel(player, step)` in `tx.after` of the
 update that marked the goal done. The framework logs a step **once per player** (it records it in
-`_framework.funnel`) and only if the step is listed in `GameConfig.analytics.funnel`; Goals can't
-read that list (it isn't in `ctx.gameConfig`), so a step missing there is silently not logged: list
-every goal's step in `analytics.funnel`, in chain order. Quests' per-quest `funnel` works the same.
+`_framework.funnel`) and only if the step is listed in `GameConfig.analytics.funnel`: list every
+goal's step there, in chain order. A goal whose `funnel` isn't listed gets a **boot warning** from
+Goals' `start` (`goal 'x': funnel step 'Y' is not in GameConfig.analytics.funnel (it will never be
+logged)`; never an error, the game still boots). Quests' per-quest `funnel` works the same way and is
+not checked. A first-session spec ([below](#testing-your-first-session)) is what proves the step logs.
 
 ## Save data
 
@@ -717,8 +838,8 @@ Vector3?, onScreen: boolean, distance: number?, from: "instance" | "lastKnown" |
 - **Pill** (widget `"Goals.goal"`, slot `topCenter`, order 4): the goal's text (one line,
   ellipsized, at most 60% of the screen width), a chevron toward the `widget`'s slot when set.
   `Active = false` and not `Selectable`: it never takes input or gamepad focus. It sits next to the
-  framework's `"Game.nextGoal"` pill (use one or the other: `client.hud.widgets["Game.nextGoal"] =
-  false` or don't pass `opts.nextGoal`). `topCenter` may also hold `Economy.currency` and
+  framework's `"Game.nextGoal"` pill (use one or the other, see
+  [below](#gamenextgoal-and-the-goals-pill)). `topCenter` may also hold `Economy.currency` and
   `Social.mailbox`: check at 667x375 that nothing overlaps (the Studio block does).
 - **World beam:** exactly one `Beam` per client between two `Attachment`s parented to
   `workspace.Terrain` (a Beam renders only with both attachments under Workspace), from just in front
@@ -759,6 +880,31 @@ Vector3?, onScreen: boolean, distance: number?, from: "instance" | "lastKnown" |
 
 # Both modules
 
+## String keys and namespaces
+
+A key is `<namespace>.<name>` ([localization](localization.md)). The rules for this kit:
+
+- **Your own text uses `game.*`**: quest `title`/`text`, objective `label`, goal `text` and a
+  `setNext` `text` (`"game.quest.openChests"`, `"game.objective.touchCoins"`, `"game.goal.firstCoins"`,
+  `"game.next.rebirth"`), each with its English in `GameConfig.strings`. Any `game.*` key is allowed.
+- **The kit's own keys** (`Quests.*`, `Goals.*`, listed above) have English defaults; reword them in
+  `GameConfig.strings`. `Quests.quest.<id>`, `Quests.objective.*` and `Goals.goal.<id>` are the
+  fallbacks used when you set no key: the id or the raw config key.
+- **Don't invent keys in the kit's namespace** (`Quests.label.coins`): a key outside `game.*` that no
+  module defines is an "unknown key" boot warning, and a module's own `strings` may only define
+  `<ModuleName>.*` keys. Use `game.*`.
+- A key with no English shows the key itself and warns once. In `GameConfig.strings`:
+
+```lua
+strings = {
+	["game.quest.openChests"] = "Open 3 chests",
+	["game.objective.openChests"] = "Chests opened",
+	["game.goal.firstCoins"] = "Collect your first coins",
+	["game.next.rebirth"] = "Rebirth for a boost",
+	["Quests.claim"] = "Collect", -- rewording a kit key
+},
+```
+
 ## Dependencies
 
 | Module | `dependsOn` | `optional` |
@@ -766,7 +912,8 @@ Vector3?, onScreen: boolean, distance: number?, from: "instance" | "lastKnown" |
 | Quests | none | `Economy`, `Items`, `Inventory`, `Rarity`, `Rebirth`, `Streak`, `Leaderboards` (each used only when the config references it; referenced but not enabled = boot error) |
 | Goals | none | `Quests`, `Economy`, `Inventory`, `Rebirth`, `Streak` (and `ctx.framework.sessions` for returning players) |
 
-Every use checks `ctx.isEnabled(Ref)` first. A game listing only `Goals` (game calls, registered
+Every use checks `ctx.isEnabled(Ref)` first. **Your game module** needs `Quests` / `Goals` in its own
+`dependsOn` (or `optional`) to call them ([step 2](#add-quests-and-goals-to-an-existing-game)). A game listing only `Goals` (game calls, registered
 sources) or only `Quests` with counters and custom rewards boots and works.
 
 ## Analytics

@@ -19,6 +19,12 @@ or Leaderboards only when its config references them. Both declare `framework = 
 
 Design, config and API: [docs/framework/kits/quests.md](../../../docs/framework/kits/quests.md).
 
+Adding the kit to an existing game is a manual step until the `--modules` lists include it: the
+[step-by-step section](../../../docs/framework/kits/quests.md#add-quests-and-goals-to-an-existing-game)
+(`GameConfig.modules`, the game module's `dependsOn`, the `Boot.spec` `EXPECTED` list, config, strings,
+the `Game.nextGoal` pill). Goal positions are `{ x, y, z }` or `{ x = , y = , z = }`; a goal whose
+`funnel` step isn't in `analytics.funnel` logs a boot warning.
+
 Layout:
 
 - `Quests/module.luau`, `Goals/module.luau`: config schema and defaults (both boot with no config),

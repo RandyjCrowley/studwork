@@ -43,6 +43,15 @@ Counter keys: `coinTouched`, `guideVisited`, `boardVisited`, `towerVisited`.
   every `game.*` key (quest titles, objective labels, goal texts, `game.next.dailies`) is in
   `GameConfig.strings`, so Studio logs no missing-key warning.
 
+## Copying this into your game
+
+The demo's `Balance.luau` shows a mixed goal chain typed as a plain list (`{ any }`); a game with a
+strict `Balance.luau` can type it `Types.Chain` instead ([typing a goal chain](../../docs/framework/kits/quests.md#typing-a-goal-chain-in-a-strict-file)).
+To add the kit to a game that already exists, follow
+[Add Quests and Goals to an existing game](../../docs/framework/kits/quests.md#add-quests-and-goals-to-an-existing-game).
+The demo has no `nextGoal` pill (its client doesn't pass one). Its `reachTower` goal's position is
+the array form; `{ x = , y = , z = }` is accepted too.
+
 ## Fixture-only overrides
 
 These make the demo quick to watch. **Never copy them into a real game:**
