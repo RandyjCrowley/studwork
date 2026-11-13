@@ -177,8 +177,8 @@ renders cosmetic wobble that never replicates.
 | `killMarginStuds` | `50` | the default kill plane for dropped and thrown objects: `FallenPartsDestroyHeight + killMarginStuds` (per carriable: `killY`). It must be at least `½ × Gravity × (sampleSeconds + killHitchSeconds)²` (35.3 at the default Gravity): raise it for Gravity above about 277 |
 | `killHitchSeconds` | `0.5` | how far past the next logic tick the kill plane looks ahead, to cover a server hitch (see "After a drop") |
 | `settle` | `{ speedStuds = 0.5, seconds = 1 }` | a dropped object re-anchors once its server-simulated speed has stayed under `speedStuds` for `seconds` |
-| `dropNoCollideSeconds` | `0.5` | after a drop, `CanCollide` comes back after this grace, so the object can't fling the carriers it overlaps |
-| `collisionGroup` | none | optional collision group assigned to every carriable part (a game sets it so carriables don't collide with characters) |
+| `dropNoCollideSeconds` | `nil` | opt-in escape hatch only: when set, ALSO disables `CanCollide` for this long after a drop (on top of the default collision group), risking a fall-through on thin floors. Leave `nil` unless you can't use collision groups |
+| `collisionGroup` | `"CarryDropped"` (built in, excludes characters only) | the collision group assigned to every dropped/thrown carriable; a game may override it (e.g. to also exclude NPCs). `CanCollide` is always `true` — world/floor collision is never disabled by default |
 | `wobble` | `{ enabled = true, maxDegrees = 9, hz = 2.2, damping = 0.6 }` | client-only cosmetic spring, read by the client part through its `ctx.config`. Nothing is replicated per tick |
 | `bindings` | `{ interact = { keys = { "E" }, gamepad = { "ButtonX" } }, pass = { keys = { "F" }, gamepad = { "ButtonY" } } }` | `Enum.KeyCode` names. Both also get on-screen touch buttons (see "Client") |
 
@@ -448,8 +448,19 @@ object pushed, dropped or thrown into a zone doesn't count.
 ### After a drop: settling, the void, collisions
 
 - **On a drop:** Carry unanchors the object, calls `SetNetworkOwner(nil)` (allowed now that it is
-  unanchored) and zeroes its velocity. `CanCollide` comes back after `dropNoCollideSeconds`, so it
-  can't fling the carriers it overlaps. `collisionGroup` is applied if set.
+  unanchored) and zeroes its velocity. **`CanCollide` stays `true` the whole time** — a dropped
+  object always keeps colliding with the world (floors, walls, terrain), so it can never fall
+  through geometry during a no-collide window. Fling protection instead comes from a
+  **collision group**: Carry registers its own default group (`"CarryDropped"`, via
+  `world.setCollisionGroup`) that collides with everything except player characters, and assigns
+  every carriable to it immediately on drop (no delay). A game may set `collisionGroup` to its
+  own group instead (e.g. to also exclude NPCs); Carry only ever excludes characters by default.
+  - **`dropNoCollideSeconds`** (deprecated as the default path, kept as an opt-in escape hatch
+    for a game that can't register collision groups): when set, Carry additionally sets
+    `CanCollide = false` for that many seconds on top of the collision group. Document the known
+    risk if used alone without a collision group: the object can fall through thin floors during
+    that window. **The shipped default is `dropNoCollideSeconds = nil`** (collision-group-only,
+    no full no-collide window) — the old `0.5` default is removed.
 - **Settling:** a `dropped` or `thrown` object whose server-simulated speed stays under
   `settle.speedStuds` for `settle.seconds` is **re-anchored** and becomes `idle`. From then on no
   character can push or fling it. A falling or flying object is server-simulated: clients can collide
