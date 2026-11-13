@@ -49,6 +49,7 @@ export type AuditEntry = {
 	source: string?,
 	status: "ok" | "pending" | "failed" | "refused",
 	note: string?, -- a strings key
+	details: string?, -- (added by the module builder) report details, JSON, at most audit.detailsMaxBytes
 }
 
 export type BanOpts = {
@@ -107,6 +108,8 @@ export type API = {
 -- The client API (StudWork.use(Moderation) on the client).
 export type ClientAPI = {
 	isMuted: () -> (boolean, number?),
+	-- (added by the module builder) a game's own notice UI: fn(key, args) for every Notice
+	onNotice: (fn: (key: string, args: { [string]: any }) -> ()) -> any,
 }
 
 local MINUTE = 60
@@ -172,6 +175,14 @@ return StudWork.defineModule({
 			},
 			crossServer = { kickMaxAgeSeconds = "number(1..)", perTargetPerHour = "integer(1..)" },
 			pending = { indexExpiryDays = "number(1..)", pollSeconds = "number(1..)" },
+			unknownRecheckSeconds = "number(1..)",
+			panel = {
+				banDurations = "{number}",
+				muteDurations = "{number}",
+				serverBanDurations = "{number}",
+				auditPageSize = "integer(1..100)",
+				auditMaxRows = "integer(1..1000)",
+			},
 			history = { cacheSeconds = "number(0..)" },
 			onUnknownStatus = '"admit"|"hold"',
 		},
@@ -232,6 +243,17 @@ return StudWork.defineModule({
 			retry = { base = 5, factor = 2, max = 300, maxAttempts = 20 },
 			crossServer = { kickMaxAgeSeconds = 600, perTargetPerHour = 5 },
 			pending = { indexExpiryDays = 7, pollSeconds = 60 },
+			-- onUnknownStatus = "admit": how often a let-in player's pending-ban status is read again
+			unknownRecheckSeconds = 30,
+			-- the choices the Admin panel offers (-1 = permanent ban); auditMaxRows = the most rows one
+			-- audit read returns
+			panel = {
+				banDurations = { HOUR, DAY, 7 * DAY, -1 },
+				muteDurations = { 5 * MINUTE, 10 * MINUTE, HOUR, DAY },
+				serverBanDurations = { 10 * MINUTE, HOUR, DAY },
+				auditPageSize = 20,
+				auditMaxRows = 200,
+			},
 			history = { cacheSeconds = 60 },
 			onUnknownStatus = "admit",
 		},
@@ -292,6 +314,28 @@ return StudWork.defineModule({
 			["Moderation.note.sendFailed"] = "The message to the player's server failed",
 			["Moderation.note.retriesExhausted"] = "Roblox kept refusing; gave up",
 			["Moderation.note.takeover"] = "Finished by another server",
+			["Moderation.note.sent"] = "Sent to the player's server",
+			["Moderation.note.pendingUnsaved"] = "Pending, kept by this server only (the store was down)",
+			["Moderation.notice.title"] = "Notice",
+			["Moderation.result.banned"] = "Banned.",
+			["Moderation.result.unbanned"] = "Unbanned.",
+			["Moderation.result.pending"] = "Roblox is busy: it will be retried.",
+			["Moderation.result.done"] = "Done.",
+			["Moderation.result.sent"] = "Sent to the player's server.",
+			["Moderation.result.warn"] = "Warned.",
+			["Moderation.result.mute"] = "Muted.",
+			["Moderation.result.kick"] = "Kicked.",
+			["Moderation.result.ban"] = "Banned.",
+			["Moderation.result.no_permission"] = "You can't do that.",
+			["Moderation.result.outranked"] = "You can't act on this player.",
+			["Moderation.result.unknown_rank"] = "Couldn't check this player's role. Try again later.",
+			["Moderation.result.invalid"] = "Check the choices and try again.",
+			["Moderation.result.disabled"] = "Moderation is switched off.",
+			["Moderation.result.rate_limited"] = "Too many actions. Wait a moment.",
+			["Moderation.result.too_long_for_role"] = "That's longer than your role allows.",
+			["Moderation.result.failed"] = "Roblox refused it.",
+			["Moderation.result.unavailable"] = "Not available here.",
+			["Moderation.result.no_filter"] = "Text needs the text filter.",
 			["Moderation.offense.cheating"] = "Cheating",
 			["Moderation.offense.harassment"] = "Harassment",
 			["Moderation.offense.rules"] = "Breaking the rules",
