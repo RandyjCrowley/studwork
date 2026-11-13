@@ -7,16 +7,43 @@ function Visuals.sanitize(root: Instance, rig: boolean?): boolean
 	root.Parent = nil
 	local all = root:GetDescendants()
 	table.insert(all, root)
-	local motors = false
+	local adjacency: { [Instance]: { Instance } } = {}
+	local motorRoot: BasePart? = nil
+	local function internalMotor(node: any): boolean
+		return node.Part0 ~= nil
+			and node.Part1 ~= nil
+			and inside(root, node.Part0)
+			and inside(root, node.Part1)
+	end
 	for _, node in all do
-		if node:IsA("Motor6D") and inside(root, node.Part0) and inside(root, node.Part1) then
-			motors = true
+		if node:IsA("Motor6D") and internalMotor(node) then
+			local a, b = node.Part0 :: BasePart, node.Part1 :: BasePart
+			motorRoot = motorRoot or a
+			adjacency[a] = adjacency[a] or {}
+			adjacency[b] = adjacency[b] or {}
+			table.insert(adjacency[a], b)
+			table.insert(adjacency[b], a)
 		end
 	end
 	local primary = if root:IsA("Model")
-		then root.PrimaryPart or root:FindFirstChildWhichIsA("BasePart", true)
+		then root.PrimaryPart or motorRoot or root:FindFirstChildWhichIsA("BasePart", true)
 		elseif root:IsA("BasePart") then root
 		else nil
+	local connected: { [Instance]: boolean } = {}
+	local pending: { Instance } = if primary then { primary } else {}
+	while #pending > 0 do
+		local part = table.remove(pending) :: Instance
+		if connected[part] then
+			continue
+		end
+		connected[part] = true
+		for _, neighbor in adjacency[part] or {} do
+			if not connected[neighbor] then
+				table.insert(pending, neighbor)
+			end
+		end
+	end
+
 	local geometry = false
 	for _, node in all do
 		if
@@ -36,12 +63,12 @@ function Visuals.sanitize(root: Instance, rig: boolean?): boolean
 			end
 			node:Destroy()
 		elseif node:IsA("JointInstance") then
-			if not node:IsA("Motor6D") or not inside(root, node.Part0) or not inside(root, node.Part1) then
+			if not node:IsA("Motor6D") or not internalMotor(node) then
 				node:Destroy()
 			end
 		elseif node:IsA("BasePart") then
 			geometry = true
-			node.Anchored = not (rig and motors and node ~= primary)
+			node.Anchored = not (rig and connected[node] and node ~= primary)
 			node.CanCollide = false
 			node.CanQuery = false
 			node.CanTouch = false

@@ -23,3 +23,26 @@ describe("Companion appearances", function()
 		expect(registry.version()).toBe(version + 2)
 	end)
 end)
+
+describe("Synchronous appearances", function()
+	it("applies a shared variant/mutation key once and cancels yielded work", function()
+		local registry = Looks.new()
+		local calls = 0
+		registry.registerLook("same", function()
+			calls += 1
+		end)
+		registry.applyLook({} :: any, { companions = { look = "same" } }, "same")
+		expect(calls).toBe(1)
+		local thread: thread? = nil
+		local changed = false
+		registry.registerLook("yielding", function()
+			thread = coroutine.running()
+			coroutine.yield()
+			changed = true
+		end)
+		registry.applyLook({} :: any, {}, "yielding")
+		expect(coroutine.status(thread :: thread)).toBe("dead")
+		expect((coroutine.resume(thread :: thread))).toBe(false)
+		expect(changed).toBe(false)
+	end)
+end)

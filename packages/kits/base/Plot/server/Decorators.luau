@@ -1,4 +1,12 @@
 --!strict
+-- Appearance callbacks must finish before the final safety pass.
+local function invoke(fn: any, ...: any)
+	local thread = coroutine.create(fn)
+	coroutine.resume(thread, ...)
+	if coroutine.status(thread) ~= "dead" then
+		coroutine.close(thread)
+	end
+end
 -- Plot owns its visual safety boundary; no dependency on any appearance provider.
 local Decorators = {}
 function Decorators.sanitize(root: Instance): boolean
@@ -79,7 +87,7 @@ function Decorators.new(dirty: () -> (), createPart: (() -> BasePart)?)
 				destroyed = true
 			end)
 			for _, record in records do
-				pcall(record.fn, visual, def, copy)
+				invoke(record.fn, visual, def, copy)
 			end
 			connection:Disconnect()
 			local ok, geometry = pcall(Decorators.sanitize, visual)

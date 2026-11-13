@@ -109,4 +109,18 @@ describe("Plot decorators", function()
 		expect(calls).toBe(1)
 		result:Destroy()
 	end)
+	it("closes yielded callbacks before they can mutate a sanitized visual", function()
+		local registry = Decorators.new(function() end)
+		local suspended: thread? = nil
+		local changed = false
+		registry.decorate("yielding", function()
+			suspended = coroutine.running()
+			coroutine.yield()
+			changed = true
+		end)
+		registry.apply(node("Part"), {}, {})
+		expect(coroutine.status(suspended :: thread)).toBe("dead")
+		expect((coroutine.resume(suspended :: thread))).toBe(false)
+		expect(changed).toBe(false)
+	end)
 end)
