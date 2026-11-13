@@ -197,7 +197,15 @@ describe("NewGame v1.3 module refs", function()
 		expect(Modules.kitFolder("Mail")).toBe("Social")
 		expect(Modules.ACTIONS.roll).toBe("Rarity")
 		expect(Modules.ACTIONS.claimMail).toBe("Mail")
-		expect(#Modules.ORDER).toBe(15)
+		-- the 15 template modules in KitModules.ORDER, then kit modules the template doesn't list
+		-- yet, alphabetically (the moderation kit: Admin, Moderation, Reports)
+		expect(#Modules.ORDER).toBe(18)
+		expect(Modules.ORDER[15]).toBe("Plot")
+		expect({ Modules.ORDER[16], Modules.ORDER[17], Modules.ORDER[18] }).toEqual({
+			"Admin",
+			"Moderation",
+			"Reports",
+		})
 	end)
 
 	it("keeps the ref lines of chosen modules and adds a ref line for a missing one", function()
