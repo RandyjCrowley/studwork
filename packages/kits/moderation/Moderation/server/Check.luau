@@ -50,6 +50,30 @@ local function checkSources(sources: any, path: string, offenses: any, errors: {
 	end
 end
 
+-- (Addendum G) a ladder step's own message key: one of that action's presets
+local function keyList(action: string): string
+	return if action == "ban" then "ban.displayKeys (or an offence displayKey)" else `{action}.presetKeys`
+end
+
+local function stepKeyAllowed(cfg: any, action: string, key: any): boolean
+	if type(key) ~= "string" then
+		return false
+	end
+	if action == "ban" then
+		if table.find(cfg.ban.displayKeys, key) ~= nil then
+			return true
+		end
+		for _, offense in cfg.offenses do
+			if type(offense) == "table" and offense.displayKey == key then
+				return true
+			end
+		end
+		return false
+	end
+	local section = cfg[action]
+	return type(section) == "table" and table.find(section.presetKeys, key) ~= nil
+end
+
 function Check.config(cfg: any, serverConfig: any?): { string }
 	local errors: { string } = {}
 	for name, steps in cfg.ladders do
@@ -65,6 +89,13 @@ function Check.config(cfg: any, serverConfig: any?): { string }
 				table.insert(errors, `{p}[{i}].action: one of warn, mute, kick, ban`)
 			elseif step.seconds ~= nil and step.seconds ~= -1 and not isPositive(step.seconds) then
 				table.insert(errors, `{p}[{i}].seconds: a number > 0 (or -1 = permanent ban)`)
+			elseif step.key ~= nil and not stepKeyAllowed(cfg, step.action, step.key) then
+				table.insert(
+					errors,
+					`{p}[{i}].key: '{tostring(step.key)}' is not one of config.Moderation.{keyList(
+						step.action
+					)}`
+				)
 			end
 		end
 	end
@@ -81,6 +112,12 @@ function Check.config(cfg: any, serverConfig: any?): { string }
 		end
 		if offense.displayKey ~= nil and type(offense.displayKey) ~= "string" then
 			table.insert(errors, `{p}.displayKey: a strings key`)
+		end
+		if offense.warnKey ~= nil and table.find(cfg.warn.presetKeys, offense.warnKey) == nil then
+			table.insert(
+				errors,
+				`{p}.warnKey: '{tostring(offense.warnKey)}' is not one of config.Moderation.warn.presetKeys`
+			)
 		end
 	end
 	for _, perm in cfg.auto.permissions do

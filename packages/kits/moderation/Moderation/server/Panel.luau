@@ -10,7 +10,8 @@
 	arguments here and goes through the same Moderation API as server code, with by = the staff
 	member): ban, unban, kick, serverban, mute, unmute, warn, punish. A run answers
 	(ok, "Moderation.result.<status or reason>"), a strings key the panel shows.
-	Tab "audit" (audit.read): the day's audit, config.panel.auditPageSize rows a page.
+	Tab "audit" (audit.read): the day's audit, config.panel.auditPageSize rows a page, read a chunk
+	page (audit.chunksPerRead chunks, newest first) at a time: at most one store read per request.
 	Audit sink: Admin's own actions (teleport, announce, grant, ...) land in the same audit log.
 ]]
 
@@ -197,16 +198,35 @@ function Panel.register(ext: any, deps: any)
 		fetch = function(staff: any, page: number): any
 			local size = panel.auditPageSize
 			local p = if type(page) == "number" and page >= 1 and page % 1 == 0 then page else 1
-			local rows = {}
-			local ok, entries = deps.auditQuery(
-				-- Admin's Fetch already counted this request (Admin.allow, design §11)
-				{ kind = "staff", by = staff, userId = staff.UserId, player = staff, counted = true },
-				{ limit = panel.auditMaxRows }
-			)
-			if ok then
-				for i = (p - 1) * size + 1, math.min(p * size, #entries) do
-					table.insert(rows, Panel.row(entries[i]))
+			-- Admin's Fetch already counted this request (Admin.allow, design §11)
+			local act = { kind = "staff", by = staff, userId = staff.UserId, player = staff, counted = true }
+			-- (Addendum G H2) the day is read a chunk page at a time (audit.chunksPerRead chunks, newest
+			-- first); tab page p walks the chunk pages from the read cache and reads the store at most
+			-- once per request
+			local audit = cfg.audit
+			local all = audit.chunksPerRead * audit.chunkSize + audit.bufferMax
+			local wanted = p * size
+			local entries: { any } = {}
+			local chunkPage = 1
+			local readOnce = false
+			while #entries < wanted do
+				local ok, list, more, fromStore =
+					deps.auditQuery(act, { limit = all, page = chunkPage, cacheOnly = readOnce })
+				if not ok then
+					break
 				end
+				readOnce = readOnce or fromStore == true
+				for _, e in list do
+					table.insert(entries, e)
+				end
+				if not more then
+					break
+				end
+				chunkPage += 1
+			end
+			local rows = {}
+			for i = (p - 1) * size + 1, math.min(wanted, #entries) do
+				table.insert(rows, Panel.row(entries[i]))
 			end
 			return { rows = rows, columns = table.clone(Panel.COLUMNS) }
 		end,
