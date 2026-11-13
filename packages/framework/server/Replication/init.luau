@@ -41,7 +41,6 @@ type ModuleSpec = { name: string, key: string, fields: { string } }
 type Entry = {
 	caches: { [string]: any },
 	extra: { [string]: { [string]: any } },
-	extraViews: { [string]: { [string]: any } }, -- the frozen value each extra copy was made from
 	extraVersions: { [string]: number },
 	built: { [string]: { m: any, data: any, shared: number, extra: number } },
 	framework: { [string]: any },
@@ -108,7 +107,6 @@ function Replication.new(opts: any): any
 			entry = {
 				caches = {},
 				extra = {},
-				extraViews = {},
 				extraVersions = {},
 				built = {},
 				framework = {},
@@ -319,15 +317,7 @@ function Replication.new(opts: any): any
 					entry.extra[name] = mine
 				end
 				if mine[key] ~= value or type(value) == "table" then
-					-- a frozen value can't change: subtrees that are the same tables as in the last
-					-- value reuse their copy, so charm-sync's diff skips them (as for data views)
-					local views = entry.extraViews[name] or {}
-					entry.extraViews[name] = views
-					local frozen = type(value) == "table" and table.isfrozen(value)
-					mine[key] = if frozen
-						then Snapshot.copyShared(value, views[key], mine[key])
-						else wire(value)
-					views[key] = if frozen then value else nil
+					mine[key] = wire(value)
 					entry.extraVersions[name] = (entry.extraVersions[name] or 0) + 1
 					r.markDirty(player)
 				end

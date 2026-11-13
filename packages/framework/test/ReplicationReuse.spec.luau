@@ -99,31 +99,3 @@ describe("Replication: unchanged module parts keep their table", function()
 		expect(second.Wallet).toBe(first.Wallet)
 	end)
 end)
-
-describe("Replication: ctx.replicate.set reuses the wire copy of unchanged frozen subtrees", function()
-	it("a frozen value's subtrees that are the same tables as last time keep their copy", function()
-		local h, c = boot()
-		local p = h:addPlayer({ userId = 1 })
-		h:fire(p, "StateInit")
-		local a = table.freeze({ 1, 2 })
-		local b1 = table.freeze({ 3 })
-		c.Board.replicate.set(p, "prog", table.freeze({ a = a, b = b1 }))
-		local first = h:state(p).modules.Board.extra.prog
-		c.Board.replicate.set(p, "prog", table.freeze({ a = a, b = table.freeze({ 4 }) }))
-		local second = h:state(p).modules.Board.extra.prog
-		expect(second).Not.toBe(first)
-		expect(second.a).toBe(first.a) -- unchanged subtree: the same copy, so the diff skips it
-		expect(second.b).Not.toBe(first.b)
-		expect(second.b).toEqual({ 4 })
-		expect(second.a).toEqual({ 1, 2 })
-		-- a plain (unfrozen) value is still copied whole every time: it may have been mutated
-		local plain = { x = { 1 } }
-		c.Board.replicate.set(p, "plain", plain)
-		local p1 = h:state(p).modules.Board.extra.plain
-		plain.x[1] = 2
-		c.Board.replicate.set(p, "plain", plain)
-		local p2 = h:state(p).modules.Board.extra.plain
-		expect(p2.x).Not.toBe(p1.x)
-		expect(p2.x).toEqual({ 2 })
-	end)
-end)
