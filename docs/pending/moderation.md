@@ -17,10 +17,10 @@ merges it at release time and deletes this file. The kit page is
   - **Admin**: staff roles with ranks and permissions from `ServerConfig.Admin` (users and group
     roles through `GroupService:GetRolesInGroupAsync`, cached and budgeted), a staff panel delivered
     only to staff (Players, Announce, Data tabs; teleport, spectate, announce, shutdown, grant
-    currency), per-staff rate limits, extensions other modules use to add permissions, actions,
-    tabs, data views and an audit sink. `allow` (permission plus per-staff limits) and
-    `rankOfUserId` (rank of an absent user). Studio: everyone is staff; live: nobody unless
-    configured.
+    currency, data view), per-staff rate limits, extensions other modules use to add permissions,
+    actions, tabs, data views, an audit sink and a text filter. `allow` (permission plus per-staff
+    limits), `rankOf`/`rankOfUserId` (rank of a present or absent user) and `limitsOf` (role caps).
+    Studio: everyone is staff; live: nobody unless configured. Optional Economy and TextFilter.
   - **Moderation**: `ban`/`unban` through `Players:BanAsync`/`UnbanAsync` (a transient failure
     kicks locally and goes to a per-user pending entry with a sequence number and a lease, found
     through a sorted map index; other errors fail), `history`, `kick` (cross-server through
@@ -31,9 +31,12 @@ merges it at release time and deletes this file. The kit page is
     (`by = Player | "server" | "console" | "system"`).
   - **Reports**: a mobile-first report screen, rate limits per reporter, pair and target, merged
     duplicates, filtered unattributed notes, reporter ids only for `reports.reporters` staff, no
-    reports about the viewer or higher staff, the staff queue (a sorted map index) as an Admin tab,
-    optional auto-action through Moderation (off by default), the block prompt after a report.
+    reports about the viewer or higher staff, the staff queue (a sorted map index) as an Admin tab
+    and through `queue`/`detail`/`claim`/`resolve`, optional auto-action through Moderation (off by
+    default), the block prompt after a report.
 - `ctx.services.get` allows `GroupService` and `TextChatService` (module-api §24.1).
+- `tools/new-game --modules` and `tools/new-project --modules` know `Admin`, `Moderation` and
+  `Reports` (listed after the template's modules; the NewGame spec now counts 18 kit modules).
 ```
 
 ## decisions entries (`docs/decisions.md`)
@@ -95,6 +98,54 @@ merges it at release time and deletes this file. The kit page is
   `config.*` replicates to clients.
 - **Client requests are §9 actions**, not `handleEvent` events: actions are scoped per module (no
   global name clash) and `h:action` reaches them in specs.
+- **Distinct success statuses.** `kick`, `mute`, `unmute`, `warn`, `serverBan` return `"done"`
+  (applied in this server) or `"sent"` (queued through `ctx.data.messages`); `ban`/`unban`
+  `"banned"`/`"unbanned"`/`"pending"`; `punish` returns the step and the inner status, and
+  `(true, "sent", "sent")` for an absent target (the step is chosen where the save is). Callers
+  can tell "done" from "will happen" without a second call.
+- **`Admin.allow` counts, `Admin.can` doesn't, and each staff action is counted once.** The module
+  API counts (`allow`); Admin's own request handling counts its built-in actions and a registered
+  tab's fetch, and only checks the permission before a registered action or row action, whose
+  `run` calls the module API with `by = staff`. Without that split one click would be counted twice
+  against `actionsPerMinute`.
+- **Role caps through `Admin.limitsOf(staff)`.** Moderation needs a role's `maxBanSeconds` and
+  `maxMuteSeconds` but must not read Admin's config; a small read-only API keeps the boundary.
+- **Every tunable number is config** (Addendum C): the audit sizes and rates
+  (`audit.chunkSize`, `bufferMax`, `privateReasonMax`, `detailsMaxBytes`, `readSecondsPerStaff`,
+  `readCacheSeconds`, `refusedEverySeconds`, `shutdownSeconds`), `crossServer.perTargetPerHour`,
+  `pending.indexExpiryDays`/`pollSeconds`, `Reports.queue.maxOpen`/`indexExpiryDays`,
+  `Admin.grant.max`/`currencies`, the panel's duration choices. `audit.maxPerDay` and
+  `Reports.retentionDays` were dropped: chunked writes have no daily cap to enforce, and resolved
+  reports live only as audit entries, so audit retention governs them.
+- **`queue()` returns index summaries; `detail()` reads one report.** Reading every `r/t/<userId>`
+  key to list the queue would be a full DataStore write per report (no shared `get`); the sorted
+  map `range` is a read, and notes and reporter ids are read only for the one report a staff member
+  opens.
+- **A pending ban survives a store outage in memory.** If `BanAsync` and both pending writes fail,
+  the status stays `"pending"` (the player is kicked and refused here, the audit notes
+  `pendingUnsaved`) rather than `"failed"`: the ban was meant and is retried as soon as the store
+  is back.
+- **A messaged mute's end is absolute** (`now + seconds` at send): a delayed delivery shortens the
+  mute rather than extending a punishment past what staff chose.
+- **Retention sweep once per start and every 6 hours, under a lease** (`sweep` in the `pending`
+  sorted map), so one server does the deletes and a quiet game still expires its audit.
+- **Refused staff requests are audited** (once per (staff, action) per
+  `audit.refusedEverySeconds`), like refused automatic actions: probing for powers shows up in the
+  log without letting a loop flood it.
+- **Trusted actors' text is developer text.** `"server"`, `"console"` and `"system"` pass text the
+  game wrote, so it isn't filtered; only text from a staff Player goes through TextFilter. The page
+  tells games never to forward player-typed text with a trusted actor.
+- **Studio skips the rank rule.** In Studio everyone has `studioRole`, so every staff action would
+  be `"outranked"`; the rule is skipped there and specced with `isStudio = false`.
+- **Admin may use TextFilter itself** (optional dependency, Addendum F), with `registerTextFilter`
+  as an override hook: announcements and free panel text work with Admin + TextFilter alone.
+- **Role config merges over the defaults.** `config.Admin.roles` goes through the framework's deep
+  merge like every config table: a game changes a field of a role without restating it (lists such
+  as `permissions` replace).
+- **`serverBan` and `unban` need `ban`**, and `history` returns a plain list of `HistoryEntry`; the
+  first draft named no permission for them.
+- **Kit event `RunResult`, not `Result`.** The `special` guardrail refuses kit event names that
+  appear in framework code, and the framework has a `Result` type.
 ```
 
 ## known-issues entries (`docs/known-issues.md`)
@@ -129,76 +180,108 @@ merges it at release time and deletes this file. The kit page is
   TextFilter, so a game without it bans with presets only.
 - **The console is anonymous.** Every kit console command runs as `by = "console"`; the audit
   can't tell who typed it.
-- **Fixed numbers outside config:** audit chunk size (100), buffer cap (500), `privateReason` audit
-  cut (300), `details` cap (200 B), audit read rate (1 per 5 s, cache 30 s), one refused system
-  audit per (target, source) per hour, 5 cross-server messages per target per hour, the 5 s
-  shutdown budget, the 7-day index expiry, the 60 s index scan. They are design constants, not
-  balance numbers; move any that games need to tune into config later (additive).
+- **TextFilter's `maxLength` defaults to 40.** Report notes (`Reports.note.maxLength` 120) and
+  announcements (`Admin.announce.maxLength` 200) longer than that are refused by TextFilter (notes
+  dropped) until the game raises `config.TextFilter.maxLength`.
+- **Studio skips the rank rule entirely** (self-action included), so rank rules can only be tested
+  in specs with `isStudio = false` or live.
+- **A pending ban kept in memory only** (`Moderation.note.pendingUnsaved`, store and index both
+  down) is retried by that server alone; if it shuts down before the store is back, the ban is
+  lost (the audit entry remains).
+- **Operational sizes stay in code:** the 200-entry sorted map page, the Reports tab's 20 rows and
+  3 detail reads, 100 reporters and 20 notes per report, 50 recently-left players, Admin's
+  100-row/12-column/30000-byte `Rows` limits and the one-hour throttle on Admin's refused built-in
+  audits. Move any that games need to tune into config later (additive).
 - `Not verified live` additions: which real `BanAsync` errors are transient, real ban modal,
   alt propagation, device block, cross-server latency, real group ranks, voice mute, `CanSend`
   under platform chat, the panel on phones.
 
 ## module-reference additions (`docs/framework/module-reference.md`)
 
-- `ctx.services.get(name)` row: add `GroupService`, `TextChatService` to the allowed list (v1.8.0).
+- `ctx.services.get(name)` row (currently "(v1.7.0) | an engine service a module may use
+  (`BadgeService`, `TextService`, `UserService`, `LocalizationService`, `Players`); ..."): replace
+  the list with `BadgeService`, `TextService`, `UserService`, `LocalizationService`, `Players`,
+  `GroupService` (v1.8.0), `TextChatService` (v1.8.0), and keep "replaceable by a fake in specs
+  (§23.6, §24.1)".
 - "Config keys added in v1.8.0": `config.Admin`, `config.Moderation`, `config.Reports` (link the kit
   page); `ServerConfig.Admin` (`users`, `groups`), `ServerConfig.Moderation.admins`,
   `ServerConfig.Moderation.autoSources`, `ServerConfig.Reports.admins` (server-only).
+
+## testing.md (`docs/framework/testing.md`)
+
+The `services = { Name = fake }` row lists what each kit needs. Add after the Notifications
+entry: "**Moderation kit** `Players`, `GroupService`, `TextChatService` from the kit's own
+`packages/kits/moderation/tests/Fakes.luau` (`Fakes.players()`, `Fakes.groupService()`,
+`Fakes.textChatService()`; `Fakes.giveGui(player)` for the panel's `PlayerGui`), plus
+`TextService = textService()` when TextFilter is listed. `GroupService` and `TextChatService` are
+allowed names from v1.8.0 (module-api §24.1)."
 
 ## kit-contract additions (`docs/framework/kit-contract.md`)
 
 ```markdown
 ## Moderation kit (v1.8.0)
 
-### Admin
+### Admin (optional Economy, TextFilter)
 
 - **api:** `can(player, permission) -> boolean` (pure check), `allow(staff, permission) ->
   (boolean, reason?)` (check plus per-staff limits; `"no_permission"`, `"rate_limited"`,
-  `"disabled"`), `rankOfUserId(userId) -> (ok, rank)` (yields; 0 = not staff), `roleOf(player) ->
-  string?`, `isStaff(player) -> boolean`, `permissions(player) -> { string }` (frozen),
+  `"disabled"`), `rankOf(player) -> number`, `rankOfUserId(userId) -> (ok, rank)` (yields; 0 = not
+  staff), `limitsOf(staff) -> { maxBanSeconds?, maxMuteSeconds? }`, `roleOf(player) -> string?`,
+  `isStaff(player) -> boolean`, `permissions(player) -> { string }` (frozen),
   `onlineStaff() -> { Player }`.
 - **extensions (init):** `registerPermission(name, { roles? })`, `registerAction(ActionDef)`,
-  `registerTab(TabDef)` (ActionDef args `{ preset?, duration?, text?, amount? }`),
-  `registerDataView(id, fn(target) -> { [string]: number | boolean | string })` (strings must be
-  declared keys),
-  `onStaffMove(fn(staff, target, "to" | "bring"))`, `registerAuditSink(fn(entry))`.
-- **signals:** `StaffJoined(player, role)`. **Uses:** Economy (optional, grant action),
-  `ctx.services` (`GroupService`, `Players`).
+  `registerTab(TabDef)` (ActionDef/RowAction args `{ preset?, duration?, text?, amount?, note? }`;
+  RowAction `presets?`, `notes?`), `registerDataView(id, fn(target) -> { [string]: number |
+  boolean | string })` (strings must be declared keys), `onStaffMove(fn(staff, target, "to" |
+  "bring"))`, `registerAuditSink(fn(AuditRecord))`, `registerTextFilter(fn(author, text) -> (ok,
+  shown | reason))`. Reserved: action ids `teleportTo`, `bring`, `spectate`, `stopSpectate`,
+  `announce`, `shutdown`, `grant`, `dataView`; tab ids `players`, `announce`, `data`.
+- **signals:** `StaffJoined(player, role)`. **Uses:** Economy (optional, grant action and Data
+  balances), TextFilter (optional, free panel text), `ctx.services` (`GroupService`).
+- **Actions:** `run`, `fetch`, `panelOpen` (net.blink `STUDWORK_ADMIN`; server -> client `Rows`,
+  `RunResult`, `Spectate`, `Announce`).
 - **Replicated `extra`:** `staff` (staff players only; absent for everyone else). **Save section:** none.
 - **Client:** `isStaff()`, `permissions()`, `role()`, `panel()`.
 
 ### Moderation (optional Admin, TextFilter)
 
-- **api (actions yield):** `ban(target, opts)`, `unban(userId, opts)`, `history(userId, opts)`,
-  `kick(target, opts)`, `serverBan(target, opts)`, `mute(target, opts)`, `unmute(target, opts)`,
-  `isMuted(player) -> (boolean, untilTs?)`, `warn(target, opts)`, `punish(target, offense, opts)
-  -> (ok, step, status)`, `report(target, source, severity, details?) -> boolean` (never yields;
-  target a Player or user id), `audit(opts)`, `record(entry, { by })` (whitelisted actions); each
-  mutating call takes a required `opts.by: Player | "server" | "console" | "system"` (`nil`
-  raises) and returns `(ok, statusOrReason)`. Statuses: `"banned"`/`"unbanned"`/`"pending"`;
-  `"done"` (here) or `"sent"` (queued cross-server). Reasons: `"no_permission"`, `"outranked"`,
-  `"unknown_rank"`, `"invalid"`, `"disabled"`, `"rate_limited"`, `"too_long_for_role"`,
-  `"failed"`, `"unavailable"`.
+- **api (actions yield):** `ban(target, opts)`, `unban(userId, opts)`, `history(userId, opts) ->
+  (ok, { HistoryEntry } | reason)`, `kick(target, opts)`, `serverBan(target, opts)`,
+  `mute(target, opts)`, `unmute(target, opts)`, `isMuted(player) -> (boolean, untilTs?)`,
+  `warn(target, opts)`, `punish(target, offense, opts) -> (ok, step | reason, status?)`,
+  `report(target, source, severity, details?) -> boolean` (never yields; target a Player or user
+  id; true when counted), `audit(opts)`, `record(entry, { by }) -> (ok, reason?)` (whitelisted
+  actions); each mutating call takes a required `opts.by: Player | "server" | "console" |
+  "system"` (`nil` raises) and returns `(ok, statusOrReason)`. Statuses:
+  `"banned"`/`"unbanned"`/`"pending"`; `"done"` (here) or `"sent"` (queued cross-server).
+  Reasons: `"no_permission"`, `"outranked"`, `"unknown_rank"`, `"invalid"`, `"no_filter"`,
+  `"disabled"`, `"rate_limited"`, `"too_long_for_role"`, `"failed"`, `"unavailable"`.
 - **signals:** `Actioned(entry)`, `Muted(player, untilTs?)`, `Banned(userId, seconds)`.
-- **Uses:** Admin's extensions (actions, Audit tab, audit sink), TextFilter (free messages),
+- **Uses:** Admin's api (`allow`, `can`, `rankOf`, `rankOfUserId`, `limitsOf`) and extensions
+  (eight actions, the `audit` tab, the audit sink), TextFilter (staff free text),
   `ctx.data.shared` (`a/<day>/<job8>/<seq>`, `a/<day>/d`, `a/u/<userId>`, `bans/p/<userId>`),
   `ctx.data.sortedMap("pending")`, `ctx.data.messages`, `ctx.services` (`Players`,
   `TextChatService`).
 - **Replicated `extra`:** `muted` (own player). **Save section:** `moderation`, not replicated.
+- **Client:** `isMuted()`, `onNotice(fn(key, args))`; screen `"ModerationNotice"`; event `Notice`
+  (net.blink `STUDWORK_MODERATION`).
 
 ### Reports (optional Admin, Moderation, TextFilter)
 
 - **api:** `submit(reporter, targetUserId, category, note?) -> (ok, reason?)` (yields),
-  `queue(opts)`, `claim(reportId, opts)`, `resolve(reportId, resolution, opts)`,
+  `queue(opts) -> (ok, { ReportSummary } | reason)`, `detail(reportId, opts) -> (ok, Report |
+  reason)`, `claim(reportId, opts)`, `resolve(reportId, resolution, opts)`,
   `registerContext(fn(targetUserId, target?) -> table?)` (also an extension).
 - **signals:** `Submitted(reportId, targetUserId, category)`, `Resolved(reportId, resolution)` (never
   a reporter id).
-- **Uses:** Admin (`registerTab`, `allow`, rank for the viewer rules), Moderation (`report` for
-  autoAction, `record` on claim and resolve), TextFilter (notes), `ctx.data.shared`
-  (`r/t/<userId>`), `ctx.data.sortedMap("queue")`. Reporter ids only for `reports.reporters`.
+- **Uses:** Admin (`registerTab` with `claim`/`resolve` row actions, `allow`, `can`, ranks for the
+  viewer rules), Moderation (`report` for autoAction, `record` on claim and resolve), TextFilter
+  (notes), `ctx.data.shared` (`r/t/<userId>`), `ctx.data.sortedMap("queue")`. Reporter ids only for
+  `reports.reporters`.
+- **Actions:** `submit` (net.blink `STUDWORK_REPORTS`).
 - **Replicated `extra`:** `recent` (setAll, `{ userId, name }`). **Save section:**
   `reports`, not replicated.
-- **Client:** `open(targetUserId?)`, `recent()`; screen `"Report"`.
+- **Client:** `open(targetUserId?)`, `recent()`, `read`; screen `"Report"`.
 ```
 
 Also update the page's intro count ("The fifteen built-in kit modules" -> eighteen) and its kit
@@ -212,8 +295,10 @@ page list.
 ### 24.1 `ctx.services.get`: `GroupService` and `TextChatService` (added in v1.8.0: the moderation kit resolves staff roles from groups and mutes text chat, and Lune specs must fake both)
 
 - `Services.ALLOWED` gains `GroupService` and `TextChatService` (§23.6 said later additions are
-  additive). Nothing else changes: the refused list, the fake/stub rules and the live
-  `game:GetService` path are as in §23.6.
+  additive). The allowed names are now `BadgeService`, `TextService`, `UserService`,
+  `LocalizationService`, `Players`, `GroupService`, `TextChatService`. Nothing else changes: the
+  refused list, the fake/stub rules and the live `game:GetService` path are as in §23.6. In §23.6's
+  "Allowed names" bullet, add "(v1.8.0 adds `GroupService` and `TextChatService`, §24.1)".
 - Why `GroupService`: `Player:GetRankInGroup`, `GetRankInGroupAsync` and `GetRoleInGroupAsync` are
   deprecated in favour of `GroupService:GetRolesInGroupAsync(userId, groupId)`
   (https://create.roblox.com/docs/reference/engine/classes/Player#GetRankInGroupAsync).
@@ -241,18 +326,19 @@ page list.
   `get` it could drop those writes. Not in this release.
 ```
 
-## `--modules` lines (`tools/lune/KitModules.luau`)
+## `--modules` lines (`tools/lune/KitModules.luau`) and the NewGame spec
 
-Append to `KitModules.ORDER` after `"Plot"` (Admin first, so the other two find it registered):
+`KitModules.ORDER` (the template's boot order) is **not** changed on the branch: the manifest
+appends kit modules that `ORDER` doesn't list after it, alphabetically, so `Admin`, `Moderation`,
+`Reports` already come after `Plot` (Admin first, so the other two find it registered) and
+`tools/new-game --modules` / `tools/new-project --modules` accept them. When the template lists
+them (below), add the same three names to `ORDER` after `"Plot"`.
 
-```lua
-	"Admin",
-	"Moderation",
-	"Reports",
-```
-
-`kitFolder` must map them to `moderation`; `tools/new-game --modules` and `tools/new-project
---modules` pick them up from the definitions.
+**Changed on the branch (shared spec):** `tools/lune/NewGame.spec.luau`, "the kit manifest comes
+from the kit definitions", asserted `#Modules.ORDER == 15`. Any new kit module breaks that count,
+so it now asserts `18` and additionally pins `ORDER[15] == "Plot"` and `ORDER[16..18] == { "Admin",
+"Moderation", "Reports" }`. The assertion is stricter, not weaker (it checks the order of the new
+entries too); the maintainer should keep it in the merge.
 
 ## Sandbox and template wiring
 
@@ -291,38 +377,52 @@ Placeholder, optional, not built in this round:
 |---|---|
 | `moderation` (proposed) | `:Kick(` and `BanAsync`/`UnbanAsync` in server code outside the Moderation module, in games, examples and kits (not specs), so every removal is permission-checked and audited. `-- guard: allow moderation` with a reason for a genuine case (a game's own anti-exploit kick before data loads). Self-test plants: `player:Kick("x")`, `Players:BanAsync({...})`, `game:GetService("Players"):UnbanAsync(...)`; must pass inside `packages/kits/moderation/Moderation/` and on a guarded line |
 
-Admin's own shutdown action kicks; it would go through Moderation when enabled, or carry a guard
-line if the check is built.
+Admin's shutdown action and Moderation itself call `Kick`; if the check is built, Admin's two
+kick lines need a guard line (or the check exempts `packages/kits/moderation/`).
 
-## Framework files touched
+## Framework and shared files touched on the branch
 
 - `packages/framework/server/Services.luau`: `GroupService = true`, `TextChatService = true` in
-  `Services.ALLOWED` (and the Services spec count, if it pins the list). Why: §24.1. No other
-  framework or UI kit file changes (`ctx.data.shared.get`, §24.3, is a proposal only).
-- Generated: the `*.project.json` Modules entries from `tools/sync-projects` once the module
-  folders exist.
+  `Services.ALLOWED`; `packages/framework/test/ServicesGet.spec.luau`: fakes for both names and the
+  longer allowed-list message (extended, not weakened). Why: §24.1. No other framework or UI kit
+  file changes (`ctx.data.shared.get`, §24.3, is a proposal only).
+- `tools/lune/NewGame.spec.luau`: the kit module count 15 -> 18 (see the `--modules` section).
+- Generated by `tools/sync-projects` (Modules entries for Admin, Moderation, Reports):
+  `examples/modules/session-leaderboard/tests/fixture-game/default.project.json`,
+  `examples/overrides/ov-a..ov-f/default.project.json`, `examples/sandbox/default.project.json`,
+  `examples/sandbox/foundation-only.project.json`, `templates/new-game/default.project.json`.
 
-## Open notes for the implementers
+## Open notes
 
-Settled by the design's addenda (the page now names them): success statuses (`"done"`/`"sent"`,
-`"banned"`/`"unbanned"`/`"pending"`, `punish`'s third value), per-staff limits through
-`Admin.allow`, the recently-left key (`recent`), RemoteScopes, the reduce-motion rule.
+Settled by the design's addenda and now in the code and on the page: success statuses
+(`"done"`/`"sent"`, `"banned"`/`"unbanned"`/`"pending"`, `punish`'s returns), per-staff limits
+through `Admin.allow` counted once, `limitsOf`, the recently-left key (`recent`), RemoteScopes, the
+reduce-motion rule, `audit.maxPerDay` and `Reports.retentionDays` dropped, role `maxMuteSeconds`
+defaults (helper 3600, moderator 86400), `grant = { max, currencies }`, the sweep timing, `queue()`
+returning summaries plus `detail()`, the store-down pending case (`"pending"`, `pendingUnsaved`),
+absolute messaged mute end, trusted-actor text, the Studio rank skip, refused staff audits.
 
-Still open (the frozen design doesn't decide; the page flags them):
+Still open (for the maintainer; the code is what the page describes):
 
-- **`audit.maxPerDay`** from the first draft has no meaning with chunked writes; the page drops it.
-  If a per-server daily cap is wanted, it needs a new key.
-- **`Reports.retentionDays`**: resolved reports are now audit entries only (no `reports/done`
-  keys), so audit retention governs them; the key has nothing left to do unless it caps how long
-  an untouched open report stays.
-- **Role `maxMuteSeconds` defaults** aren't given; the page leaves every role without one
-  (`mute.maxSeconds` caps) and suggests 3600 for `helper`.
-- **Grant currency list**: the design says "a currency preset list from config" without a key name;
-  the target type isn't fixed (the page says `"player"`, since `Economy.grant` takes a Player). Paid
-  currencies (`compliance.paidCurrencies`) should be refused unless listed.
-- **The retention sweep's timing** isn't fixed (once per day per server with jitter is enough).
-- **`queue()` return shape**: the index holds a small summary; whether `queue` reads each
-  `r/t/<userId>` key (a write per key, see known issues) or returns summaries isn't fixed.
-- **A failed pending write**: when `BanAsync` and the shared store fail together, the status
-  should be `"failed"` (not `"pending"`), with a local `serverBan` kept; not stated in the design.
-- **Mute through a message**: whether `untilTs` counts from the send time or delivery isn't fixed.
+- **Admin's optional TextFilter (Addendum F)** is being wired on a separate branch. Until it lands,
+  Admin + TextFilter alone has no panel text filter (free announcements answer `"no_filter"`)
+  unless a module calls `registerTextFilter`; Moderation doesn't register one. The page describes
+  the Addendum F behaviour.
+- **The panel's resolve note.** Admin hands a row action's picked note to `run` as `args.note`;
+  Reports' `resolve` row action reads `args.text`, so a note picked in the panel is dropped (the
+  resolution itself works). `resolve(..., { note })` through code or the console is unaffected.
+- **Audit tab fetch counted twice.** Admin counts a registered tab's fetch once (`allow`), and
+  Moderation's Audit tab fetch reads through `audit` with the staff actor, which calls `allow`
+  again and is also subject to `audit.readSecondsPerStaff`.
+- **Studio rank skip is total.** The code skips the rank rule for every Studio target, including
+  self-action and targets with a `users` entry; Addendum E only asked to skip it when the target's
+  role comes from `studioRole`.
+- **Admin's refused-audit throttle** is a fixed hour in Admin, not `audit.refusedEverySeconds`
+  (Admin can't read Moderation's config).
+- **Grant audit entries lose the amount.** Admin's `AuditRecord` carries `amount` and `currency`;
+  Moderation's sink doesn't copy them into the `AuditEntry`.
+- **Missing result string.** Reports' `claim` answers `"claimed"` through the panel as
+  `Admin.result.claimed`, which has no English default; `Admin.result.not_found` reads "That player
+  isn't in this server" also for a missing report.
+- **Multi-server specs** (lease takeover between two servers, report spam across servers) and the
+  bench variant belong to the sims step.
