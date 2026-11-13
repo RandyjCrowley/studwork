@@ -5,11 +5,9 @@ another v1.8.0 kit in the same repo). The integrator applies each section after 
 then deletes this file. Builders append under **Builder notes** at the end, never above it.
 
 Framework files touched (builders list any here, with why):
-- `packages/framework/server/Replication/init.luau` (F1 perf): `ctx.replicate.set` copies a frozen
-  value with `Snapshot.copyShared` against the last value set for that key (new `extraViews` entry
-  field), so unchanged frozen subtrees keep their wire copy and charm-sync's diff skips them, as for
-  `data`. Without it the page's "only quests that changed get a new table" never reached the wire.
-  Spec: `packages/framework/test/ReplicationReuse.spec.luau` (new describe; fails without it).
+- None so far. (F1's `ctx.replicate.set` frozen-subtree reuse in `packages/framework/server/Replication/`
+  was reverted by the orchestrator once perf2's flat wire shape made Quests independent of it; it is a
+  framework follow-up, see known issues "Quests tick cost".)
 
 Other kits touched (F1 perf, with the orchestrator's brief): `packages/kits/engagement/Leaderboards/server/init.luau`
 (one line: `signals` is `setmetatable({}, {})`) and `packages/kits/engagement/tests/Leaderboards.spec.luau`
@@ -49,14 +47,6 @@ included), the `tools/lune/NewGame.spec.luau` count (15 -> 17), and the kit-owne
   Studio-only console commands to force states.
 - `tools/bench` variant `KITS-QUESTS`: KITS-ALL plus Quests and Goals, 50 players with 10 active
   quests progressed every tick.
-```
-
-Under `### Changed`:
-
-```markdown
-- `ctx.replicate.set` with a frozen table reuses the wire copy of every subtree that is the same
-  table as in the last value set for that key, so charm-sync's diff skips unchanged entries (as it
-  already did for `data`). Unfrozen values are still copied whole.
 ```
 
 Under `### Fixed`:
@@ -188,6 +178,17 @@ the window at some tick cost.
 **warning** per goal whose `funnel` step isn't listed (needs the framework change in "### docs2";
 until that lands the page's claim of a warning is not yet true). Quests' per-quest `funnel` is not
 checked. The kit page says to list every step.
+
+### O21. Quests tick cost in the worst-case bench is over the v1.7.0 budget
+
+`tools/bench` variant `KITS-QUESTS` (KITS-ALL plus Quests and Goals, 50 players each progressing all
+10 active quests every bench tick, `replicateSeconds = 1`) measures ~1.42 ms per tick against
+KITS-ALL's ~0.90 (budget 1.128). About 0.24 ms is the floor of having the modules loaded: the framework
+re-snapshots every module's replicated state each tick (~0.10), folds (~0.09) and `progress` (~0.05);
+the rest is the live-progress sends at a 1 s cadence. A real game rarely moves every quest every
+second. Games under load can raise `replicateSeconds` (3: ~1.23 ms; 5 with `foldSeconds = 120`:
+~1.14). Follow-up (framework): reuse unchanged per-module replication snapshots and wire copies of
+frozen subtrees in `ctx.replicate.set`; both would cut every module's cost, not only Quests'.
 
 ### O16. One reset time for every player
 
