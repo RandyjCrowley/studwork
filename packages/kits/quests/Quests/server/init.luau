@@ -106,6 +106,10 @@ type TxOpts = {
 	protected: string?, -- the quest id: a custom reward handler may raise
 }
 
+local function userIdOf(player: any): any
+	return player.UserId
+end
+
 local Server = {}
 
 function Server.new(): any
@@ -162,9 +166,7 @@ function Server.new(): any
 		if type(player) ~= "userdata" and type(player) ~= "table" then
 			return false
 		end
-		local ok, userId = pcall(function(): any
-			return player.UserId
-		end)
+		local ok, userId = pcall(userIdOf, player)
 		return ok and type(userId) == "number"
 	end
 
@@ -211,6 +213,19 @@ function Server.new(): any
 
 	local function periodOf(kind: string, t: number): number
 		return Period.id(kind, t, cfg.utcOffsetHours, cfg.weekStartsOn)
+	end
+
+	-- the current period ids, recomputed only when the module clock moved (progress's hot path)
+	local periodAt: number? = nil
+	local periodNow: { [string]: number } = { daily = 0, weekly = 0 }
+	local function currentPeriod(kind: string): number
+		local t = now()
+		if t ~= periodAt then
+			periodAt = t
+			periodNow.daily = periodOf("daily", t)
+			periodNow.weekly = periodOf("weekly", t)
+		end
+		return periodNow[kind]
 	end
 
 	-- the current window key of an event, nil while it isn't active
@@ -321,6 +336,7 @@ function Server.new(): any
 			anyDirty = false,
 			lastSend = -math.huge,
 			progOut = {},
+			progShape = true,
 			boardSig = nil,
 			stale = true,
 			ready = false, -- the load tx (pruning) has committed
@@ -384,6 +400,7 @@ function Server.new(): any
 			local entry = inst.entry
 			local q = {
 				def = def,
+				id = def.id,
 				base = Model.values(def, entry.n),
 				complete = entry.s ~= 0 or (def.kind == "repeatable" and (entry.k or 0) >= def.cap),
 				slotKind = inst.slotKind,
@@ -412,6 +429,7 @@ function Server.new(): any
 		end
 		m.quests, m.index, m.ackIndex, m.srcIndex = quests, index, ackIndex, srcIndex
 		m.stale = false
+		m.progShape = true
 		-- pending of quests that are no longer tracked (or complete) is dropped
 		for _, map in { m.pend, m.vals } do
 			for id in map do
@@ -446,7 +464,7 @@ function Server.new(): any
 		if q.complete then
 			return false
 		end
-		if q.slotKind ~= nil and q.key < periodOf(q.slotKind, now()) then
+		if q.slotKind ~= nil and q.key < currentPeriod(q.slotKind) then
 			return false -- the ended period's set, until this player's rotation
 		end
 		local cur = live(m, q, e.oi)
@@ -642,22 +660,47 @@ function Server.new(): any
 		if m == nil then
 			return
 		end
-		local out: { [string]: any } = {}
+		local out: { [string]: any }
 		local moved: { string } = {}
-		for id, q in m.quests do
-			local old = m.progOut[id]
-			if m.dirty[id] or old == nil then
-				local values = liveValues(m, q)
-				if old ~= nil and sameValues(old, values) then
-					out[id] = old
-				else
-					out[id] = table.freeze(values)
-					if old ~= nil or m.dirty[id] then
-						table.insert(moved, id)
+		if m.progShape then
+			-- the set of quests changed (a rebuild): walk them all
+			out = {}
+			for id, q in m.quests do
+				local old = m.progOut[id]
+				if m.dirty[id] or old == nil then
+					local values = liveValues(m, q)
+					if old ~= nil and sameValues(old, values) then
+						out[id] = old
+					else
+						out[id] = table.freeze(values)
+						if old ~= nil or m.dirty[id] then
+							table.insert(moved, id)
+						end
 					end
+				else
+					out[id] = old
 				end
-			else
-				out[id] = old
+			end
+			m.progShape = false
+		else
+			-- only progress since the last send: replace just those arrays
+			out = table.clone(m.progOut)
+			local quests, pend, vals, count = m.quests, m.pend, m.vals, 0
+			for id in m.dirty do
+				local q = quests[id]
+				if q ~= nil then
+					local base, p, v = q.base, pend[id], vals[id]
+					local values = table.create(#base)
+					for oi = 1, #base do
+						local set = if v ~= nil then v[oi] else nil
+						values[oi] = if set ~= nil
+							then set
+							else base[oi] + (if p ~= nil then p[oi] or 0 else 0)
+					end
+					out[id] = table.freeze(values)
+					count += 1
+					moved[count] = id
+				end
 			end
 		end
 		m.progOut = out
@@ -735,20 +778,25 @@ function Server.new(): any
 				continue
 			end
 			local entry, slotKind, setId = Model.current(s, def, env, true)
+			-- every skip below means the index is out of date: rebuild it after the commit
 			if entry == nil or entry.s ~= 0 then
+				out.structural = true
 				continue
 			end
 			if def.kind == "repeatable" and (entry.k or 0) >= def.cap then
+				out.structural = true
 				continue
 			end
 			local key = if slotKind ~= nil then setId else entry.p
 			if keys[id] ~= key then
+				out.structural = true
 				continue -- pending of an ended period's or window's instance
 			end
 			if
 				slotKind ~= nil
 				and env.now >= Period.endsAt(slotKind, setId :: number, cfg.utcOffsetHours)
 			then
+				out.structural = true
 				continue -- nothing completes after its period
 			end
 			local n = Model.values(def, entry.n)
@@ -761,6 +809,7 @@ function Server.new(): any
 				end
 			end
 			entry.n = n
+			out.newValues[id] = n
 			if Model.complete(def, n) then
 				entry.s = 1
 				table.insert(out.completed, id)
@@ -776,7 +825,8 @@ function Server.new(): any
 	]]
 	local function questTx(player: any, opts: TxOpts, body: ((any, any, any, any) -> ())?): (boolean, any)
 		local m = mem[player]
-		local out: any = { rotated = {}, completed = {}, structural = false, refusal = nil, after = {} }
+		local out: any =
+			{ rotated = {}, completed = {}, structural = false, refusal = nil, after = {}, newValues = {} }
 		if m == nil then
 			out.refusal = "not_loaded"
 			return false, out
@@ -821,11 +871,24 @@ function Server.new(): any
 			return false, out
 		end
 		-- committed
+		local plain = not out.structural
+			and #out.completed == 0
+			and body == nil
+			and not opts.prune
+			and not opts.normalize
 		if mem[player] ~= nil then
-			rebuild(player)
-			readValues(player)
-			publishBoard(player)
-			if out.structural or #out.completed > 0 then
+			if plain then
+				-- a fold that completed nothing: the folded values are the new base, same index
+				for id, n in out.newValues do
+					local q = m.quests[id]
+					if q ~= nil then
+						q.base = n
+					end
+				end
+			else
+				rebuild(player)
+				readValues(player)
+				publishBoard(player)
 				sendProg(player)
 			end
 		end
@@ -1201,7 +1264,9 @@ function Server.new(): any
 	function api.progress(player: any, key: any, amount: any): boolean
 		needPlayer("progress", player)
 		needString("progress", "key", key)
-		if refusal(player) ~= nil then
+		-- the hot path: `mem` holds exactly the players loaded here (onLoaded .. onPlayerRemoving)
+		local m = mem[player]
+		if m == nil or not m.ready or (cfg.flag ~= nil and not isOn()) then
 			return false
 		end
 		local n = if amount == nil then 1 else amount
@@ -1209,10 +1274,6 @@ function Server.new(): any
 			return false
 		end
 		n = math.max(1, math.floor(n))
-		local m = mem[player]
-		if not m.ready then
-			return false
-		end
 		if m.stale then
 			rebuild(player)
 		end
@@ -1220,9 +1281,36 @@ function Server.new(): any
 		if list == nil then
 			return false
 		end
-		local moved = false
+		currentPeriod("daily") -- refresh the period cache once for this call
+		-- addTo, inlined for counters (no value-source reads to look at): this runs per call
+		local pend, moved = m.pend, false
 		for _, e in list do
-			moved = addTo(m, e, n) or moved
+			local q = e.q
+			if q.complete or (q.slotKind ~= nil and q.key < periodNow[q.slotKind]) then
+				continue
+			end
+			local id, oi, target = q.id, e.oi, e.target
+			local p = pend[id]
+			local cur = (q.base[oi] or 0) + (if p ~= nil then p[oi] or 0 else 0)
+			if cur >= target then
+				continue
+			end
+			local add = if n < target - cur then n else target - cur
+			if p == nil then
+				p = {}
+				pend[id] = p
+			end
+			p[oi] = (p[oi] or 0) + add
+			m.pendKey[id] = q.key
+			m.dirty[id] = true
+			moved = true
+			if cur + add >= target and liveComplete(m, q) then
+				m.flagged = true
+			end
+		end
+		if moved then
+			m.hasPending = true
+			m.anyDirty = true
 		end
 		return moved
 	end

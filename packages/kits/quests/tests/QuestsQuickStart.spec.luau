@@ -112,4 +112,35 @@ describe("Quests quick start", function()
 		expect(extra.prog.openCrates).toEqual({ 2 })
 		expect(extra.questOdds).toEqual({})
 	end)
+
+	it("its flag switches the whole module live: off = an empty board and nothing written", function()
+		local cs = StudWork.test.fakes.configService({ values = {} })
+		local cfg = pageConfig()
+		cfg.flag = "questsOn"
+		local h = StudWork.test.harness({
+			modules = { Economy, Quests },
+			config = { Quests = cfg, Economy = F.economy() },
+			flags = { questsOn = { default = false } },
+			flagOverride = { enabled = true, refreshSeconds = 5 },
+			services = { ConfigService = cs },
+		})
+		local p = h:addPlayer({ userId = 1 })
+		local q = h:use(Quests)
+		h:tick(1)
+		expect(h:state(p).modules.Quests.extra.board).toEqual({})
+		expect(#q.active(p)).toBe(0)
+		expect(q.progress(p, "crateOpened")).toBe(false)
+		cs.set("flag_questsOn", true)
+		cs.publish()
+		h:tick(7) -- the override applies, then the load tx (pruning + the deal) runs on the next tick
+		expect(#q.active(p)).toBe(3)
+		expect(#h:state(p).modules.Quests.extra.board.day.slots).toBe(3)
+		expect(q.progress(p, "crateOpened")).toBe(true)
+		cs.set("flag_questsOn", false)
+		cs.publish()
+		h:tick(7)
+		expect(h:state(p).modules.Quests.extra.board).toEqual({})
+		expect(select(2, q.claim(p, "openCrates"))).toBe("disabled")
+		expect(h:warnings()).toEqual({})
+	end)
 end)
