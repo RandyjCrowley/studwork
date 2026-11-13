@@ -42,6 +42,7 @@
 ]]
 
 local CF = require("packages/kits/carry/Carry/shared/CF.luau")
+local Jump = require("packages/kits/carry/Carry/shared/Jump.luau")
 
 local FakeWorld = {}
 
@@ -278,7 +279,14 @@ function FakeWorld.new(opts)
 			humanoid = {
 				alive = true,
 				walkSpeed = o.walkSpeed or 16,
-				jumpVelocity = o.jumpVelocity or 50,
+				-- o.jumpVelocity directly, or the live adapter's formula on Humanoid-style options:
+				-- useJumpPower (default true), jumpPower (50), jumpHeight (7.2)
+				jumpVelocity = o.jumpVelocity or Jump.velocity(
+					o.useJumpPower ~= false,
+					o.jumpPower or 50,
+					o.jumpHeight or 7.2,
+					fw._gravity
+				),
 				hipHeight = o.hipHeight or 2,
 				rootHalfHeight = o.rootHalfHeight or 1,
 				state = "Running",
@@ -597,7 +605,8 @@ function FakeWorld.new(opts)
 
 	-- scripting: players and characters --------------------------------------------------------------------
 	--[[
-		fw:addPlayer(player, { path, jitter, ping, baseLatency, noise, walkSpeed, jumpVelocity, hipHeight,
+		fw:addPlayer(player, { path, jitter, ping, baseLatency, noise, walkSpeed, jumpVelocity (or useJumpPower,
+		jumpPower, jumpHeight), hipHeight,
 		rootHalfHeight, spawn (a vector: the character's starting root; default the path at s = 0) })
 		Spawns a character at once, fully arrived (as if it had been there for a while) unless
 		opts.arrive == false (then it behaves like a fresh spawn: server placement first).

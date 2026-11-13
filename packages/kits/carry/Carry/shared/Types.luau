@@ -13,6 +13,7 @@ export type DropRules = {
 	tiltDegrees: number?,
 	stretchStuds: number?,
 	hardLandingSpeed: number?,
+	hardLandingMarginStuds: number?,
 	carrierDied: boolean?,
 	carrierLeft: ("drop" | "returnToSpawn")?,
 	carrierDisqualified: ("off" | "runDisqualified" | "strike")?,

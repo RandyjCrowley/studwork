@@ -17,12 +17,14 @@
 ]]
 
 local CF = require(script.Parent.CF)
+local Jump = require(script.Parent.Jump)
+local CastCache = require(script.Parent.CastCache)
 
 export type CF = CF.CF
 export type HumanoidFacts = {
 	alive: boolean,
 	walkSpeed: number,
-	jumpVelocity: number, -- JumpPower, or sqrt(2 * g * JumpHeight)
+	jumpVelocity: number, -- Jump.velocity: JumpPower, or sqrt(2 * g * JumpHeight)
 	hipHeight: number,
 	rootHalfHeight: number,
 	state: string, -- informational only, never an exemption
@@ -153,6 +155,38 @@ function World.live(): World?
 	local Players: any = services.Players
 	local CollectionService: any = services.CollectionService
 
+	-- The landing probe's casts: one RaycastParams per option set and an event-driven character exclude list,
+	-- the same CastCache as Movement's adapter (a byte-identical copy; tests/SharedCopies.spec.luau).
+	local function connection(signal: any, fn: (any) -> ()): () -> ()
+		local c = signal:Connect(fn)
+		return function()
+			c:Disconnect()
+		end
+	end
+	local casts = CastCache.new({
+		newParams = function(): any
+			return (RaycastParams :: any).new()
+		end,
+		excludeFilter = function(): any
+			return (Enum :: any).RaycastFilterType.Exclude
+		end,
+		getPlayers = function(): { any }
+			return Players:GetPlayers()
+		end,
+		playerAdded = function(fn: (any) -> ()): () -> ()
+			return connection(Players.PlayerAdded, fn)
+		end,
+		playerRemoving = function(fn: (any) -> ()): () -> ()
+			return connection(Players.PlayerRemoving, fn)
+		end,
+		characterAdded = function(player: any, fn: (any) -> ()): () -> ()
+			return connection(player.CharacterAdded, fn)
+		end,
+		characterRemoving = function(player: any, fn: (any) -> ()): () -> ()
+			return connection(player.CharacterRemoving, fn)
+		end,
+	})
+
 	return {
 		clock = os.clock,
 		players = function(): { Player }
@@ -172,9 +206,12 @@ function World.live(): World?
 				return nil
 			end
 			local state = humanoid:GetState()
-			local jump = if humanoid.UseJumpPower
-				then humanoid.JumpPower
-				else math.sqrt(2 * Workspace.Gravity * humanoid.JumpHeight)
+			local jump = Jump.velocity(
+				humanoid.UseJumpPower,
+				humanoid.JumpPower,
+				humanoid.JumpHeight,
+				Workspace.Gravity
+			)
 			return {
 				alive = humanoid.Health > 0 and state ~= (Enum :: any).HumanoidStateType.Dead,
 				walkSpeed = humanoid.WalkSpeed,
@@ -193,7 +230,20 @@ function World.live(): World?
 		killY = function(): number
 			return Workspace.FallenPartsDestroyHeight
 		end,
-		cast = unused("cast"),
+		cast = function(origin: vector, dir: vector, opts: CastOpts): Hit?
+			-- the hard-landing ground probe (a tick where a carried object goes lower), through the cached params
+			local result = Workspace:Raycast(toVector3(origin), toVector3(dir), casts.params(opts))
+			if result == nil then
+				return nil
+			end
+			local position = toVec(result.Position)
+			return {
+				instance = result.Instance,
+				position = position,
+				normal = toVec(result.Normal),
+				distance = vector.magnitude(position - origin),
+			}
+		end,
 		blockcast = unused("blockcast"),
 		boundsOf = function(inst: any): (CF, vector)
 			if inst:IsA("Model") then

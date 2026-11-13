@@ -20,8 +20,17 @@
 	Nothing is connected until the first params() call that asks for ignoreCharacters (lazy, like the live adapter's
 	services); it then seeds from the current players and follows the four events. A change to the character list
 	bumps `version`; a cached params whose version is stale gets FilterDescendantsInstances REASSIGNED (the property
-	returns a copy, so mutating a table you assigned does nothing). Setting player.Character yourself fires
-	CharacterAdded / CharacterRemoving like a spawn does, so it follows the same path.
+	returns a copy, so mutating a table you assigned does nothing).
+
+	What the list relies on: CharacterAdded OVERWRITES the player's entry (a respawn, LoadCharacter, or a script
+	assigning a new model to player.Character), and CharacterRemoving (for the character it names) and
+	PlayerRemoving clear it. Known small windows, accepted (worst case: a cast hits a body it should skip, or skips
+	a body that is no longer a character):
+	  - `player.Character = nil` is not documented to fire CharacterRemoving: a body kept in the world after that
+	    (a ragdoll or corpse system) stays excluded until the player's next CharacterAdded or PlayerRemoving;
+	  - with deferred signals (Workspace.SignalBehavior = Deferred, the default) player.Character can already be
+	    the new model up to about one frame before CharacterAdded runs here, so another player's cast can hit the
+	    new body in that frame.
 
 	Cached entries are keyed on respectCanCollide, collisionGroup and ignoreCharacters. A call with a non-empty
 	`exclude` gets its own uncached params (nothing in the kit passes one; the list would have to be part of the key).

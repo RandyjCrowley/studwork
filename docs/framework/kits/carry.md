@@ -269,7 +269,8 @@ renders cosmetic wobble that never replicates.
 | `dropRules` | none | per-field override of `config.dropRules` |
 
 **`dropRules`** defaults are `{ belowMin = true, tiltDegrees = 50, stretchStuds = 8, hardLandingSpeed = 55,
-carrierDied = true, carrierLeft = "drop", carrierDisqualified = "runDisqualified", untrustedCarrier = true, hazard = false }`.
+hardLandingMarginStuds = 4, carrierDied = true, carrierLeft = "drop", carrierDisqualified = "runDisqualified",
+untrustedCarrier = true, hazard = false }`.
 Every rule is optional, and `nil`/`false` means that rule never drops the object. `stretchStuds` is 8 (it
 was 6) because two carriers' accepted positions can differ by up to `walk × jitter` ≈ 4.8 studs on a
 300 ms connection. `carrierDisqualified` is `"off" | "runDisqualified" | "strike"` (see "Carry ×
@@ -477,16 +478,39 @@ Rules per action:
   the same call or event, without waiting for a tick.
 - **`tiltDegrees` / `stretchStuds`:** compared against step 3's `tilt`/`stretch`, after scaling by
   `fragility` (a threshold of `rule / fragility`; fragility 0 means never).
-- **`hardLandingSpeed`:** for a `carried` object, Carry tracks the clamped pivot's vertical speed per
-  tick and the highest point since it last stopped descending. If the downward speed on the previous
-  tick was above `hardLandingSpeed`, this tick's is under 20% of it (landed), **and** the object fell at
-  least `hardLandingSpeed² / (2 × Gravity)` (7.7 studs at the defaults: above a JumpPower-50 jump's
-  6.4 but only 0.5 above the default `JumpHeight` of 7.2, so raise `hardLandingSpeed` in a game with
-  higher jumps), the object drops. Known issue: the landing test runs on 0.1 s averages, so a real
-  15–40-stud fall fires only some of the time, depending on where the landing falls inside the tick. The height test makes it jitter-proof: a freeze then a catch-up squeezes a
-  normal jump's descent into one tick, which reads as a huge speed, but the height fallen is still only
-  the jump's. A tick with no vertical motion (a freeze) restarts the fall from there. Thrown objects can't hard-land: they either get caught or
-  drop as `missedThrow`.
+- **`hardLandingSpeed`** (and **`hardLandingMarginStuds`**): for a `carried` object, Carry decides a hard
+  landing once per descent, after the descent has really ended (`Carry/server/Landing.luau`, all on the
+  server-observed clamped pivot and accepted carrier positions, never on client-reported state):
+  - **A descent** opens on the first logic tick that goes lower than the last pose seen, at that pose's height
+    (the highest point since the object last landed). It ends when the object rises again by more than 0.5
+    studs (a jump), or goes no lower for 0.2 s while every carrier has ground under its feet, or for 1 s
+    otherwise. 1 s outlasts a 0.5 s client freeze plus a 0.45 s server hitch, so a freeze or stall in mid-air
+    never ends or restarts a fall.
+  - **It drops the object iff** all of:
+    - **height:** start height − lowest height ≥ the minimum fall, the higher of
+      `hardLandingSpeed² / (2 × Gravity)` (7.7 studs at 55: the height a free fall needs to land that fast)
+      and the current carriers' highest jump apex `jumpVelocity² / (2 × Gravity)` plus
+      `hardLandingMarginStuds` (4). That is 10.4 studs for `JumpPower` 50, 11.2 for the default
+      `JumpHeight` 7.2 and 13.2 for `JumpPower` 60, so no jump the carriers can make, landing up to 4 studs
+      lower, ever counts, and a 15-stud fall still does at `JumpPower` 60. `jumpVelocity` is `JumpPower`
+      with `UseJumpPower`, else `√(2 × Gravity × JumpHeight)` (`shared/Jump.luau`, used by the live adapter
+      and the Lune fake alike);
+    - **a fall, not walking down:** on some lower tick a carrier was in the air (a ray down from its accepted
+      root, colliding parts in its collision group only, found no ground within its HipHeight + half its root
+      + 4 studs), or a single observed step went down by at least the minimum fall (a freeze or hitch hid the
+      whole fall). Stairs, ramps and lifts keep ground under the feet;
+    - **fast:** the descent's fastest observed step was at least 20 studs/s, each step timed from the previous
+      pose change, so a freeze then a catch-up reads as the average speed over the freeze, never as one huge
+      tick (climbing down a ladder is in the air too, but slower);
+    - **not a lift:** the part under the first carrier didn't itself move down during the descent (it is
+      followed from probe to probe and re-read at the decision).
+  - **Why not a measured impact speed:** the logic tick averages 0.1 s, and only the last 0.1 s of a 15-stud
+    fall is faster than 55 studs/s, so a speed test fires or not depending on where the landing falls inside
+    the tick, and a freeze can hide that part entirely. Heights don't have that problem: a late position is
+    still a position the object really had. `hardLandingSpeed` keeps its meaning through the free-fall
+    relation (the floor above). With the defaults the decision comes 0.2 s after a landing on the ground.
+  - **Cost:** nothing while carrying level; one ray per carrier on a tick that goes lower (none on the flat).
+  - Thrown objects can't hard-land: they either get caught or drop as `missedThrow`.
 - **`carrierDied`:** `onCharacter("died")` for any holder.
 - **`carrierLeft`:** the leaving carrier's slot frees, and `belowMin` decides what happens to the
   object. If that leaves it with no carriers (or `belowMin` drops it):
