@@ -714,7 +714,7 @@ Vector3?, onScreen: boolean, distance: number?, from: "instance" | "lastKnown" |
 "position" | nil }`, `onChanged(fn(GoalView?)) -> () -> ()`, `registerPicker(name, fn(character) ->
 (Vector3 | BasePart | Model)?)`, `setHidden(boolean)` (fires `skipGoals`), `actions.skipGoals/ackGoal`.
 
-- **Pill** (widget `"Goals.goal"`, slot `topCenter`, order 3): the goal's text (one line,
+- **Pill** (widget `"Goals.goal"`, slot `topCenter`, order 4): the goal's text (one line,
   ellipsized, at most 60% of the screen width), a chevron toward the `widget`'s slot when set.
   `Active = false` and not `Selectable`: it never takes input or gamepad focus. It sits next to the
   framework's `"Game.nextGoal"` pill (use one or the other: `client.hud.widgets["Game.nextGoal"] =

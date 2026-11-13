@@ -54,15 +54,6 @@ describe("quests-demo first session", function()
 			"loaded"
 		)
 		local Goals = server:use("Goals")
-		-- TEMPORARY (remove at the round merge): on a branch where Quests is still the foundation
-		-- stub, every claim is refused "not_loaded" and story1 can't be claimed; real Quests answers
-		-- "unknown_quest" here, so this never skips once the Quests server is in.
-		if select(2, server:use("Quests").claim(p, "noSuchQuest")) == "not_loaded" then
-			print(
-				"FirstMinutes: Quests is the foundation stub on this branch; the full session runs after the merge"
-			)
-			return
-		end
 		expect(Goals.current(p).id).toBe("firstCoins") -- the pill shows the first goal at once
 		expect(Goals.current(p).target).toEqual({ tag = "DemoCoin" })
 
