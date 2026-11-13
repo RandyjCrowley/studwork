@@ -96,3 +96,6 @@ Each is refused outside Studio (`ctx.isStudio`); the console is server-only, no 
 | Edge arrow to the tower | the fourth goal (the tower is streamed out at 256 studs) |
 | Chain end -> "what's next" | `questsdemo finishchain`: the pill shows `game.next.dailies`, the beam points at the board |
 | `topCenter` at 667x375 | Device Emulator: the Goals pill and the currency widget don't overlap |
+
+To write the same for your own game: the kit page's [Testing your first session](../../docs/framework/kits/quests.md#testing-your-first-session)
+(drive the dailies a player was dealt via `Quests.active`, use funnel step names the scaffold doesn't log).

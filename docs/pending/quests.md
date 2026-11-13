@@ -24,6 +24,12 @@ included), the `tools/lune/NewGame.spec.luau` count (15 -> 17), and the kit-owne
 `tools/lune/bench/QuestsVariant.luau` with a separate additive block in
 `tools/lune/bench/replication.luau`.
 
+Also edited outside the kit (named here so the integrator sees them; details in the builder notes):
+- `docs/framework/getting-started.md`: the `tools/make-module` example module is renamed from `Quests` to
+  `Trophies` (a game module named `Quests` collides with the kit).
+- `tools/test-single-game` and `tools/test-games-repo`: the fixture module `Missions` rename (it
+  collided with the kit's module names).
+
 ## 1. `CHANGELOG.md` (under `## [Unreleased]`, `### Added`)
 
 ```markdown
@@ -219,6 +225,37 @@ code paths that should count.
 `Quests.progress` and `Goals.complete` never open a transaction (so they are safe inside a game's
 own), so a completing increment is written on the next 1-second tick. `Completed`, auto-claims and
 goal funnel steps follow then, and a crash in that second loses the completion (it can be redone).
+
+### O22. Unsaved quest progress is dropped when the Quests flag goes off and the player leaves
+
+While `Quests.flag` is off nothing is evaluated or folded, and the leave and shutdown folds also
+return early. Progress counted in memory since the last fold (up to `foldSeconds`, 30 by default) is
+lost for a player who leaves while the switch is off. Completions and claims already written are
+kept. Turn the flag off only when losing that window is acceptable.
+
+### O23. Quests rebuilds its requirement index on every item added when a quest uses `requires.items`
+
+When any quest has `requires.items` or `requires.rebirths`, each `ItemAdded` and `Rebirthed` marks the
+player's index stale and the next `progress` or tick rebuilds the whole index. That is cheap at normal
+item rates; a game that adds items to a player every tick pays one rebuild per player per tick (the
+bench doesn't cover it). Batch item grants, or keep the `requires` lists short.
+
+### O25. The claim toast can cover the quest board's title bar
+
+Toasts are placed by the framework HUD's toast host (top centre, 96 px down), above open screens, so a
+"Reward claimed" toast briefly covers the board's title while it shows. Cosmetic; the board stays usable.
+
+### O24. Studio shows warnings that are expected in an unpublished place
+
+In a place that isn't published (or has no Studio API access) the Output shows, none of it from the
+quests kit: `[StudWork.Data] DataStore API unavailable in Studio (NoAccess); using
+ProfileStore.Mock - data will not persist.`; `[StudWork] Studio has no API access: ctx.data.sortedMap
+maps and the census use in-memory stores for this session (nothing is kept)`; `[profilestore]: Roblox
+API services unavailable - data will not be saved`; `[StudWork] no translator for a player after 4
+attempts; using English` (the translator isn't reachable, text falls back to English); and the
+engine's `ContentId: rbxassetid://203785492 failed due to: Asset type does not match requested type`
+at join (a Roblox default asset, also in an empty place). Publish the place and enable Studio access
+to API services to see the real data path; none of these is a kit bug.
 ```
 
 (Ids follow the last O-number in `docs/known-issues.md`; renumber if the other kit's pending file
@@ -824,3 +861,17 @@ specs in `tests/QuestsClient*`, `tests/QuestsUiFit.spec.luau`, `Goals/client/Res
 - Goals: after the flag goes off and on, the "what's next" provider runs again (the off branch of `onTick` clears `nextAt` for the dropped wheel slot). A Goals objective check on a `leaderboardRank` objective is now `1 <= rank <= target`.
 - Quests client: the "Resets in" line shows days from 24 h on (`Quests.resetsInDays` = "Resets in {days}d {hours}h", a new string key in `Quests/module.luau`; add it to the strings list in the kit page); item reward chips show the catalog name (`GameConfig.items` is a list of defs, the old lookup read it as a map); the Odds screen item ids come from `def.id`.
 - Not changed, by design: the claim toast sits at the framework Hud's `UI.ToastHost` position (`packages/framework/client/Hud`, `UDim2.new(0.5, 0, 0, 96)`), so it can overlap an open board; "Quick coins" in the Story tab is a repeatable (cap 3, 4 touches per claim) that starts its next cycle at 0/4 after a claim (the chain tab is the "Story" tab for every non-daily/weekly/event kind); the Quests button dot is already derived from the live state (`State.claimable`, which includes waiting rewards from a reset), and the later final-06 shot shows it gone.
+
+### docs3
+Kit page (`docs/framework/kits/quests.md`), from the second dogfood and the final review:
+- Quick start: quest and goal tables written as StyLua formats them; calls shown through
+  `ctx.deps[Quests]` in a game module's `init`/`start` (and `StudWork.use` / `server:use`); "run
+  `tools/format`"; step 3 `Boot.spec` `EXPECTED` order spelled out (after the kit modules, before the
+  game module, copy the printed order).
+- Funnel steps: warning that a step the scaffold already logs (`FirstCollect`) is deduped by the framework
+  but counted twice by `server.calls`; use new step names or count distinct.
+- Testing your first session: how a spec drives the dailies it was dealt (`Quests.active`).
+- Goals config: what to point the arrow at for UI-driven goals (`widget`, `target` optional).
+- Review L3: an ack plus an already-met threshold completes on the ack (one sentence in the validation list).
+- Known issues O22 (L2), O23 (L5), O24 (Studio warnings) added to section 3; the outside-edits list at the top
+  names `getting-started.md` and the `Missions` rename (L4).

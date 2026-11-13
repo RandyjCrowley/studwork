@@ -23,7 +23,9 @@ Adding the kit to an existing game is a manual step until the `--modules` lists 
 [step-by-step section](../../../docs/framework/kits/quests.md#add-quests-and-goals-to-an-existing-game)
 (`GameConfig.modules`, the game module's `dependsOn`, the `Boot.spec` `EXPECTED` list, config, strings,
 the `Game.nextGoal` pill). Goal positions are `{ x, y, z }` or `{ x = , y = , z = }`; a goal whose
-`funnel` step isn't in `analytics.funnel` logs a boot warning.
+`funnel` step isn't in `analytics.funnel` logs a boot warning. Run `tools/format` after pasting config (lint
+fails on unformatted tables), call the kit from your game module through `ctx.deps[Quests]` /
+`ctx.deps[Goals]`, and give goals funnel step names the scaffold doesn't already log.
 
 Layout:
 

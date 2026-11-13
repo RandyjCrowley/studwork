@@ -36,21 +36,65 @@ themselves. There is no Robux anywhere in this kit: no paid rerolls, skips or pa
 existing game follow [Add Quests and Goals to an existing game](#add-quests-and-goals-to-an-existing-game)):
 
 ```lua
--- GameConfig.config (Balance.luau)
+-- GameConfig.config (Balance.luau); shaped as `tools/format` (StyLua) writes it, so `tools/lint` passes as pasted
 Quests = {
 	daily = { count = 3, rerollsPerSlot = 1 },
 	quests = {
-		collectCoins = { kind = "daily", objectives = { { kind = "source", source = "currencyEarned", target = 250 } },
-			reward = { { kind = "currency", amount = 100 } } },
-		openCrates = { kind = "daily", objectives = { { kind = "counter", key = "crateOpened", target = 3 } },
-			reward = { { kind = "currency", amount = 150 } } },
-		visitShop = { kind = "daily", weight = 2, objectives = { { kind = "counter", key = "shopVisit", target = 1 } },
-			reward = { { kind = "currency", amount = 50 } } },
+		collectCoins = {
+			kind = "daily",
+			objectives = { { kind = "source", source = "currencyEarned", target = 250 } },
+			reward = { { kind = "currency", amount = 100 } },
+		},
+		openCrates = {
+			kind = "daily",
+			objectives = { { kind = "counter", key = "crateOpened", target = 3 } },
+			reward = { { kind = "currency", amount = 150 } },
+		},
+		visitShop = {
+			kind = "daily",
+			weight = 2,
+			objectives = { { kind = "counter", key = "shopVisit", target = 1 } },
+			reward = { { kind = "currency", amount = 50 } },
+		},
 	},
 },
--- game module (server): progress only ever comes from the server
-Quests.progress(player, "crateOpened")          -- +1 to every active objective with that key
-local ok, reason = Quests.claim(player, "openCrates") -- the board's Claim button calls the same through an action
+```
+
+Calls from your game module (server part). `Quests` is **not a global**: require its definition, list it
+in your module's `dependsOn` and reach the running module through `ctx.deps` (`ctx.deps[Quests]`,
+`ctx.deps[Goals]`; the full wiring is in [Add Quests and Goals to an existing game](#add-quests-and-goals-to-an-existing-game)):
+
+```lua
+-- modules/<your-game>/server/init.luau (the module's server part: a table with init/start)
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local KitDefs = ReplicatedStorage:WaitForChild("Modules")
+local Quests = require(KitDefs:WaitForChild("Quests"):WaitForChild("module")) -- the definition, also in dependsOn
+
+local Game = {}
+local ctx
+
+function Game.init(context)
+	ctx = context
+end
+
+function Game.start(_context)
+	-- somewhere your game already handles the event (a crate opened, a block touched):
+	local function onCrateOpened(player)
+		-- progress only ever comes from the server
+		ctx.deps[Quests].progress(player, "crateOpened") -- +1 to every active objective with that key
+	end
+	-- the board's Claim button calls the same through an action; a game call looks like this:
+	local function claimNow(player)
+		local ok, reason = ctx.deps[Quests].claim(player, "openCrates")
+		return ok, reason
+	end
+end
+
+return Game
+-- from a client script: StudWork.use(QuestsDef); from a sim spec: server:use("Quests")
+```
+
+```lua
 -- spec (mirrored by packages/kits/quests/tests/QuestsQuickStart.spec.luau)
 local h = StudWork.test.harness({ modules = { Economy, Quests }, config = { Quests = cfg, Economy = econ } })
 local p = h:addPlayer({ userId = 1 })
@@ -59,13 +103,29 @@ local p = h:addPlayer({ userId = 1 })
 Goals with no Quests:
 
 ```lua
-Goals = { chain = {
-	{ id = "firstCoins", check = { source = "currency", atLeast = 50 }, target = { tag = "CoinSpot" }, funnel = "FirstCoins" },
-	{ id = "buyUpgrade", check = { call = true }, target = { path = "Workspace.Shop.Counter" }, funnel = "FirstUpgrade" },
-} },
--- game module: Goals.complete(player, "buyUpgrade") when the upgrade is bought
--- after the chain: Goals.setNext(function(player) return { text = "game.next.rebirth", target = { tag = "RebirthPad" } } end)
+Goals = {
+	chain = {
+		{
+			id = "firstCoins",
+			check = { source = "currency", atLeast = 50 },
+			target = { tag = "CoinSpot" },
+			funnel = "FirstCoins",
+		},
+		{
+			id = "buyUpgrade",
+			check = { call = true },
+			target = { path = "Workspace.Shop.Counter" },
+			funnel = "FirstUpgrade",
+		},
+	},
+},
+-- game module: ctx.deps[Goals].complete(player, "buyUpgrade") when the upgrade is bought
+-- after the chain: ctx.deps[Goals].setNext(function(player) return { text = "game.next.rebirth", target = { tag = "RebirthPad" } } end)
 ```
+
+**Run `tools/format` after pasting any config** (then `tools/lint`): `tools/lint` runs `stylua --check`,
+and one-line tables that StyLua would wrap fail it with a large diff. The snippets above are already in
+the formatted shape; your own edits may not be.
 
 ## Add Quests and Goals to an existing game
 
@@ -96,19 +156,25 @@ Quests` would collide with the kit; the module names are taken).
    (`Quests.progress`, `Goals.complete`, `setNext`) from your server part; a module you don't depend
    on can't be used.
 3. **Fix the boot spec.** `src/server/Boot.spec.luau` lists every module in load order. Add
-   `"Quests"` and `"Goals"` to `EXPECTED` before the game's own module (the last entry); if the order
-   is off the failing spec prints the real one, copy it.
+   `"Quests"` and `"Goals"` to `EXPECTED` in the order the framework loads them: **right after the kit
+   modules already in the list (after `Economy` and any other kit you have, e.g. `Rarity`, `Plot`) and
+   before the game's own module, which is the last entry**. Dependencies load first, so where the game
+   module `dependsOn` them decides nothing here. Run `tools/test`: if the order is off, the failing spec
+   prints the real loaded order; copy that list into `EXPECTED` and rerun until it passes.
 4. **Write the config sections** in `src/shared/Config/Balance.luau`: `Quests = { ... }` and
    `Goals = { chain = { ... } }` (the Quick start and the rest of this page). With none, both boot
    and do nothing.
 5. **Analytics and strings.** List every goal's and quest's `funnel` step in
    `GameConfig.analytics.funnel` (a missing step logs a boot warning, below), and put your own
    text keys in `GameConfig.strings` ([string keys](#string-keys-and-namespaces)).
-6. **Calls from your game:** `Quests.progress(player, key)` for your counters, `Goals.complete` for
-   `call` goals, `Goals.setNext` for the "what's next" after the chain.
+6. **Calls from your game**, in the game module's server part, always through `ctx.deps`:
+   `ctx.deps[Quests].progress(player, key)` for your counters, `ctx.deps[Goals].complete(player, id)`
+   for `call` goals, `ctx.deps[Goals].setNext(fn)` for the "what's next" after the chain (`Quests` and
+   `Goals` are the definitions from step 2; see the Quick start snippet).
 7. **The HUD.** If the template's client passes `nextGoal` to `Client.Hud.mount`, remove it or turn the
    pill off ([`Game.nextGoal` and the Goals pill](#gamenextgoal-and-the-goals-pill)).
-8. **Run** `tools/test`, `tools/typecheck <game>` and `tools/lint`. A mixed goal chain in a strict
+8. **Run** `tools/format`, then `tools/test`, `tools/typecheck <game>` and `tools/lint` (lint fails on
+   unformatted tables). A mixed goal chain in a strict
    `Balance.luau` needs a type ([typing a goal chain](#typing-a-goal-chain-in-a-strict-file)).
 
 ---
@@ -254,7 +320,11 @@ problem fails the boot (closed, like every boot error):
 - a reward `handler` nobody registered; an `item` that `Items.get` doesn't know; a `roll` table for
   which `Rarity.getOddsDetail(table, nil, 1)` is nil (unknown; `getOdds` is not used: it returns
   `{}` for an unknown id) or whose detail has `paid = true`; a reward module that isn't enabled;
-- a quest whose objectives are all `ack` (an acknowledge can't complete a quest on its own);
+- a quest whose objectives are all `ack` (an acknowledge can't complete a quest on its own; and pair
+  an ack with a counter or source the server moves: **a quest with an `ack` objective plus an
+  already-met threshold completes on the ack alone**, because the ack is the only unmet objective, so
+  the ack never grants anything by itself and the claim still goes through the server, but the player
+  alone decides when the quest completes);
   `autoClaim = true` on a quest with an `ack` objective;
 - chains: a step id that isn't a quest (dangling), a step whose kind isn't `"chain"`, a `"chain"`
   quest in no chain or in two, an empty chain, a step listed twice;
@@ -706,6 +776,16 @@ config `Quests.quest.<id>` = the id. A game rewords any of them in `GameConfig.s
 
 Any goal may also be completed by `Goals.complete` (a game call), whatever its `check`.
 
+**What to point the arrow at.** A goal whose action is on the screen (buying an upgrade from a HUD
+button, opening the quest board) has no world object, so use `widget` (the HUD widget id from
+`UI.widgets()`, e.g. `"Quests.button"`): the pill shows a chevron toward that button and nothing is
+drawn in the world. `target` is optional then. Add a `target` only when there is a real place for the
+player to go (a shop counter, a pad): that gives the beam and the edge arrow. Don't aim a UI goal at an
+unrelated position (a spawn pad) just to get an arrow. For a "claim your first quest" goal, point it at the
+board's HUD button with `widget = "Quests.button"` and say so in the goal's text
+(`"Open the Quests button and claim your first quest"`), since nothing else tells a new player where the
+board is.
+
 **Validation at boot** (Goals' `start`, all problems together): a bad or duplicate id; a `check`
 that isn't exactly one of the forms; `quest` checks while Quests isn't enabled, or naming a quest
 Quests doesn't have, or an objective index it doesn't have; an unknown source or a built-in whose
@@ -824,6 +904,14 @@ goal's step there, in chain order. A goal whose `funnel` isn't listed gets a **b
 Goals' `start` (`goal 'x': funnel step 'Y' is not in GameConfig.analytics.funnel (it will never be
 logged)`; never an error, the game still boots). Quests' per-quest `funnel` works the same way and is
 not checked. A first-session spec ([below](#testing-your-first-session)) is what proves the step logs.
+
+**Don't reuse a step your scaffold already logs.** The generated game logs some steps by hand (for
+example `FirstCollect` in the template's game module). If a goal's or quest's `funnel` names the same
+step, the framework still logs it once per player (it dedupes), but the sim's `server.calls` records
+**both calls**, so a spec that counts `funnel` calls for that step sees 2. The same happens when a quest
+and a goal share a step. Give every goal its own new step name (`GoalCollect`, not `FirstCollect`), or
+make the spec count each step once per distinct name (collect the `args` of the `funnel` calls into a
+set) instead of counting calls. Add the new names to `GameConfig.analytics.funnel` and to `STEPS` in your spec.
 
 ## Save data
 
@@ -1046,6 +1134,31 @@ describe("first session", function()
 	end)
 end)
 ```
+
+**Daily quests are dealt per player, so don't assume a quest id in a spec.** The deal is a function of
+the user id, the period and the pool (a user may not be dealt `collectCoins` today), so a spec that
+needs a quest and silently skips when it isn't dealt proves nothing. Read what was dealt and drive
+that:
+
+```lua
+local Quests = server:use("Quests")
+for _, q in Quests.active(p) do -- QuestView: id, kind, status, objectives = { { kind, key, source, value, target } }
+	if q.kind == "daily" then
+		for _, o in q.objectives do
+			if o.kind == "counter" then
+				Quests.progress(p, o.key :: string, o.target - o.value)
+			end
+		end
+		-- source/threshold objectives: move the source (Economy.grant for currencyEarned) instead
+	end
+end
+world:advance(2) -- a completion is written on the next 1 s tick
+-- then claim whatever is complete: Quests.state(p, id).status == "complete"
+```
+
+To make sure a particular quest is dealt, give the spec a config whose daily pool has exactly
+`daily.count` entries (then every player is dealt all of them), or loop `server:join(userId)` over a few
+user ids until `Quests.active` contains it and `assert` that it did. Don't skip silently.
 
 The server sim can't see the UI. That Goals never opens a screen, sets `GuiService.SelectedObject`
 or moves the camera is checked by the kit's own specs and in Studio; in your game, check in a Studio
