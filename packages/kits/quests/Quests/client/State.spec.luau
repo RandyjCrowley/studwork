@@ -110,6 +110,31 @@ describe("Quests client State: views", function()
 		expect(views[3].pinned).toBe(false)
 	end)
 
+	it("takes an event quest's end time from the framework's active events", function()
+		local b = board()
+		b.list = { { q = "ev", s = 0 } }
+		b.waiting = {}
+		local st = stateWith(b)
+		st.framework = { activeEvents = { evt = 777 } }
+		local c = table.clone(cfg)
+		c.quests = table.clone(cfg.quests)
+		c.quests.ev = { kind = "event", event = "evt", objectives = cfg.quests.ev.objectives, reward = {} }
+		local v = State.views(st, c)
+		local ev = v[#v]
+		expect(ev.id).toBe("ev")
+		expect(ev.endsAt).toBe(777)
+		expect(State.tabEndsAt(v, "event")).toBe(777)
+		st.framework = nil
+		v = State.views(st, c)
+		expect(v[#v].endsAt).toBe(nil)
+	end)
+
+	it("caps the free rerolls at the server's maximum of 3", function()
+		local c = table.clone(cfg)
+		c.daily = { count = 2, rerollsPerSlot = 9 }
+		expect(State.views(stateWith(board()), c)[1].rerollsLeft).toBe(2) -- 3 - 1 used
+	end)
+
 	it("keeps a waiting entry of kind event", function()
 		local b = board()
 		b.waiting = { { q = "ev", k = "event", p = 123 } }

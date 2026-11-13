@@ -9,7 +9,8 @@
 	  State.prog(state) -> { [questId]: { number } }  live objective values
 	  State.odds(state) -> { [tableId]: OddsDetail }  extra.questOdds
 	  State.views(state, cfg, now?) -> { QuestView }  board order: daily slots, weekly slots, list
-	        (chains, oneTime, repeatable, event), waiting. Unknown quest ids are skipped.
+	        (chains, oneTime, repeatable, event), waiting. Unknown quest ids are skipped. A slot
+	        view's endsAt is its set's; an event view's is state.framework.activeEvents[event].
 	  State.tabsOf(views) -> { string }            "daily", "weekly", "chain", ("event"), ("waiting")
 	  State.inTab(views, tab) -> { QuestView }
 	  State.claimable(views) -> number             complete quests the player can claim now
@@ -36,6 +37,7 @@ local NAME = "Quests"
 local TITLE_PREFIX = "Quests.quest." -- a string key prefix, not display text
 local DEFAULT_PIN_MAX = 3
 local DEFAULT_REROLLS = { daily = 1, weekly = 0 }
+local MAX_REROLLS = 3 -- the server's config ceiling (rerollsPerSlot 0..3)
 
 State.NAME = NAME
 
@@ -153,7 +155,7 @@ end
 local function rerollsLeft(cfg: any, kind: string, used: any): number
 	local section = if type(cfg) == "table" and type(cfg[kind]) == "table" then cfg[kind] else nil
 	local per = num(if section then section.rerollsPerSlot else nil, DEFAULT_REROLLS[kind] or 0)
-	return math.max(0, per - math.max(0, num(used, 0)))
+	return math.max(0, math.min(per, MAX_REROLLS) - math.max(0, num(used, 0)))
 end
 
 function State.views(state: any, cfg: any, now: number?): { View }
@@ -164,6 +166,12 @@ function State.views(state: any, cfg: any, now: number?): { View }
 	local prog = State.prog(state)
 	local pins = pinSet(board)
 	local out: { View } = {}
+	-- The server sends no end time for an event quest's row: its window ends with the framework's
+	-- event (state.framework.activeEvents = { [eventId] = endsAt }, module-api.md §10).
+	local activeEvents = if type(state.framework) == "table"
+			and type(state.framework.activeEvents) == "table"
+		then state.framework.activeEvents
+		else {}
 
 	local function push(id: any, kind: string, status: string, extraFields: { [string]: any }): View?
 		local def = questDef(cfg, id)
@@ -214,6 +222,11 @@ function State.views(state: any, cfg: any, now: number?): { View }
 						if type(def.kind) == "string" then def.kind else "chain",
 						statusOf(entry.s),
 						{
+							endsAt = if def.kind == "event" and type(def.event) == "string"
+								then (if type(activeEvents[def.event]) == "number"
+									then activeEvents[def.event]
+									else nil)
+								else nil,
 							claims = entry.k,
 							cap = if entry.cap ~= nil
 								then entry.cap

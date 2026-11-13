@@ -666,3 +666,15 @@ and `tests/QuestsSources.spec.luau`, plus the framework and Leaderboards files l
   Goals (outside F1's files), the framework tx per fold and the per-call progress work. In a game where
   a progress call moves one or two quests, the frozen map now sends only those arrays.
 
+### F2 client
+
+- **Event end time (changed):** the server sends no `endsAt` on `list` rows (`board.list` is `{ q, s, k?, cap?, p? }`).
+  The client now reads an event quest's end from the framework's `state.framework.activeEvents[def.event]`
+  (`{ [eventId] = endsAt }`), so the Event tab shows "Resets in". Without the event active there is no row anyway.
+- **Rerolls left:** the client clamps `rerollsPerSlot` to the server's 0..3 ceiling.
+- **Verified against the real server** (`tests/QuestsIntegration.spec.luau`, harness `h:state(p)` through the
+  client readers): statuses 0/1/2, board order, rerolls and pins, chain step, repeatable `k`/`cap` (capped = claimed),
+  waiting rewards after a reset, event rows, `questOdds`, empty board with the flag off; `onCompleted` once, `onClaimed`
+  once, nothing for the first state or for a reset moving a quest to waiting.
+- **`tests/FakeState.luau` removed:** nothing used it (Quests specs use `QuestsClientKit`, Goals `GoalsClientEnv`);
+  it could not load under Lune (Charm). Stale mentions of it in earlier notes above are history.
