@@ -209,7 +209,7 @@ in `init` through `ctx.depsExt[...]`, because both modules validate their config
 ## 5. `docs/framework/kit-contract.md`
 
 Intro: "The fifteen built-in kit modules" becomes "seventeen" (plus the other v1.8.0 kit's count),
-and the kit-page list gains `[Quests](kits/quests.md)`. New section before "Client side":
+and the kit-page list gains a "Quests" link to `kits/quests.md`. New section before "Client side":
 
 ```markdown
 ## Quests kit
