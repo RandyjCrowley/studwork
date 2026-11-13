@@ -29,8 +29,8 @@ return StudWork.defineModule({
 		sanitize = Schema.sanitize,
 	},
 	strings = function(config: any): { [string]: string }
-		Schema.resolve(config)
-		return {
+		local definitions = Schema.resolve(config)
+		local strings: { [string]: string } = {
 			["Settings.title"] = "Settings",
 			["Settings.close"] = "Close",
 			["Settings.reset"] = "Reset to defaults",
@@ -58,6 +58,14 @@ return StudWork.defineModule({
 			["Settings.choice.standard"] = "Standard",
 			["Settings.choice.large"] = "Large",
 		}
+		for id, definition in definitions do
+			local categoryKey = "Settings.category." .. definition.category
+			strings[categoryKey] = strings[categoryKey] or definition.category
+			for index, choice in definition.choices or {} do
+				strings["Settings.choice." .. id .. "." .. tostring(index)] = choice
+			end
+		end
+		return strings
 	end,
 	client = "Settings",
 })
