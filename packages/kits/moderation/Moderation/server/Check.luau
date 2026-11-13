@@ -113,6 +113,28 @@ function Check.config(cfg: any, serverConfig: any?): { string }
 	if cfg.mute.defaultSeconds > cfg.mute.maxSeconds then
 		table.insert(errors, "config.Moderation.mute.defaultSeconds: more than maxSeconds")
 	end
+	local function durations(list: any, path: string, max: number?, permanent: boolean)
+		for i, v in list do
+			local okValue = (permanent and v == -1)
+				or (isPositive(v) and v % 1 == 0 and (max == nil or v <= max))
+			if not okValue then
+				table.insert(
+					errors,
+					`{path}[{i}]: an integer number of seconds > 0{if max then " and at most " .. max else ""}{if permanent
+						then " (or -1 = permanent)"
+						else ""}`
+				)
+			end
+		end
+	end
+	durations(cfg.panel.banDurations, "config.Moderation.panel.banDurations", nil, true)
+	durations(cfg.panel.muteDurations, "config.Moderation.panel.muteDurations", cfg.mute.maxSeconds, false)
+	durations(
+		cfg.panel.serverBanDurations,
+		"config.Moderation.panel.serverBanDurations",
+		cfg.serverBan.maxSeconds,
+		false
+	)
 	if table.find(cfg.ban.displayKeys, cfg.ban.defaultDisplayKey) == nil then
 		table.insert(errors, "config.Moderation.ban.defaultDisplayKey: must be one of ban.displayKeys")
 	end
