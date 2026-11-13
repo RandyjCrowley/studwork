@@ -43,6 +43,18 @@
             "$path": "../../../packages/kits/engagement/Badges/client"
           }
         },
+        "Companions": {
+          "$className": "Folder",
+          "module": {
+            "$path": "../../../packages/kits/companions/Companions/module.luau"
+          },
+          "client": {
+            "$path": "../../../packages/kits/companions/Companions/client"
+          },
+          "shared": {
+            "$path": "../../../packages/kits/companions/Companions/shared"
+          }
+        },
         "Economy": {
           "$className": "Folder",
           "module": {
@@ -182,6 +194,9 @@
         },
         "Badges": {
           "$path": "../../../packages/kits/engagement/Badges/server"
+        },
+        "Companions": {
+          "$path": "../../../packages/kits/companions/Companions/server"
         },
         "Economy": {
           "$path": "../../../packages/kits/economy/Economy/server"
