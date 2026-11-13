@@ -426,7 +426,10 @@ On every logic tick (`sampleSeconds`), for each `carried` object:
    fires drops the object at its last good pose.
 6. **Motion:** the clamped pose becomes `target`, and the previous one becomes `prev`. The `motionHz`
    writer sets `lerp(prev, target, α)`, with `α = (clock − tickAt) / sampleSeconds` clamped to 0..1.
-   Writes are skipped for an object whose `prev == target`.
+   Writes are skipped for an object whose pose hasn't changed: a clamped pose within 0.002 studs and 1e-4 per
+   rotation-matrix element of the current `target` leaves `prev`, `target`, `tickAt` and the dirty flag
+   untouched, so a lerp in progress finishes at the target and then writes stop (a held-still object costs no
+   CFrame writes). Delivery, the hard-landing tracking and the drop rules still run every tick.
 
 **Worked numbers (Carry clamp)** for WalkSpeed 16 and speedFactor 1. Probe:
 the design math probe (a Lune model of these formulas under the latency model in Movement's "Worked

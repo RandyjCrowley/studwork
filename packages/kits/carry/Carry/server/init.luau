@@ -74,6 +74,24 @@ local DROP_REASONS = {
 local BUILTIN_GROUP = "CarryDropped"
 local ZONE_REFRESH_SECONDS = 1
 local ZERO = vector.create(0, 0, 0)
+-- A clamped pose within these of the object's current `target` is "the same pose": nothing is refreshed and
+-- nothing is written (a held-still object costs no CFrame writes). 0.002 studs is far below anything a client
+-- can see or a rule can measure; 1e-4 on a rotation-matrix element is about 0.006 degrees.
+local POSE_EPSILON_STUDS = 0.002
+local POSE_EPSILON_ROTATION = 1e-4
+
+local function samePose(a: any, b: any): boolean
+	if vector.magnitude(a.p - b.p) > POSE_EPSILON_STUDS then
+		return false
+	end
+	local ar, br = a.r, b.r
+	for i = 1, 9 do
+		if math.abs(ar[i] - br[i]) > POSE_EPSILON_ROTATION then
+			return false
+		end
+	end
+	return true
+end
 
 local function asCF(value: any): any
 	if type(value) == "table" then
@@ -734,11 +752,16 @@ function Server.new(): any
 		obj.lastVY = vy
 
 		-- 6. motion
-		obj.prev = obj.target
-		obj.target = pose
-		obj.tickAt = t
+		-- An unchanged pose leaves prev/target/tickAt/dirty alone: a lerp in progress still finishes at the
+		-- target, then writes stop. (`obj.target` is the base of the next clamp step and of the fall tracking
+		-- above, so it only moves when the pose does.)
+		if not samePose(pose, obj.target) then
+			obj.prev = obj.target
+			obj.target = pose
+			obj.tickAt = t
+			obj.dirty = true
+		end
 		obj.lastAt = t
-		obj.dirty = true
 
 		-- delivery (the object's own box at the clamped pose, and every carrier's accepted position)
 		tryDeliver(obj, pose, occupied)
