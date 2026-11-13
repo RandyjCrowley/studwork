@@ -22,7 +22,7 @@
 	                                                    declared strings keys only, capped at maxBytes
 
 	A record (the value of r/t/<userId>) = { id, at, lastAt, target, targetName, category, reporters,
-	reporterAt, count, distinct, notes, server, placeVersion, context?, targetRank?, status, claimedBy?, day,
+	reporterAt, count, distinct, notes, server, placeVersion, context?, status, claimedBy?, day,
 	dayCount, autoAt? }. `reporters` and `reporterAt` are parallel lists (latest report per reporter).
 ]]
 
@@ -120,8 +120,6 @@ export type Input = {
 	server: string,
 	placeVersion: number,
 	context: { [string]: any }?,
-	-- (Addendum G) the target's staff rank when known at report time (the viewer rule's fallback)
-	targetRank: number?,
 }
 
 export type MergeOpts = {
@@ -155,7 +153,6 @@ local function fresh(input: Input): any
 		server = input.server,
 		placeVersion = input.placeVersion,
 		context = input.context,
-		targetRank = input.targetRank,
 		status = "open",
 		day = Record.day(input.now),
 		dayCount = 1,
@@ -190,9 +187,8 @@ function Record.merge(old: any, input: Input, opts: MergeOpts): (any, string)
 		end
 	end
 	new.notes = copyList(old.notes)
-	if type(input.targetRank) == "number" then
-		new.targetRank = input.targetRank
-	end
+	-- (fix 2) a rank stored by an older build is never a known rank: dropped on the next write
+	new.targetRank = nil
 	local index = table.find(new.reporters, input.reporter)
 	if index ~= nil then
 		new.reporterAt[index] = input.now
@@ -246,7 +242,6 @@ function Record.summary(rec: any): any
 		distinct = rec.distinct,
 		status = rec.status,
 		claimedBy = rec.claimedBy,
-		targetRank = rec.targetRank,
 	}
 end
 
