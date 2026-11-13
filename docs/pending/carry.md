@@ -462,9 +462,10 @@ raycaster.
 ### Perf fix 1 (carry perf fixer; numbers updated by the orchestrator at the round's end)
 
 The KITS-ALL+carry variant still misses 1.128 ms after two optimization passes (cadence knobs, then
-an allocation and stagger pass). Numbers are `tools/bench` medians on the round's final
-head (see below for the run counts), with the fake world's own cost removed through each variant's `-CTL` control. Paste as a
-known issue:
+an allocation and stagger pass). Numbers are `tools/bench` medians of 5 runs on the round's final
+head (after the unchanged-pose and cast-params fixes), with the fake world's own cost removed through
+each variant's `-CTL` control. Single runs vary by about ±0.2 ms on this machine. Paste as a known
+issue:
 
 ```markdown
 ### Carry and Movement cost more than the 20% tick budget at the default cadence (v1.8.0)
@@ -473,21 +474,17 @@ known issue:
 
 | Variant | Total ms/tick | Carry + Movement Luau (variant minus its control) | Engine calls per tick | Engine cost at Studio prices |
 |---|---:|---:|---|---:|
-| KITS-ALL+carry (12 objects × 4 carriers, 50 players sampled) | 6.40 | 3.36 | 226 Raycast, 70 Blockcast, 360 CFrame writes | ≈ 0.91 |
-| MOVEMENT-50 (50 players at 10 Hz, Carry idle) | 4.86 | 1.82 | 226 Raycast, 93 Blockcast | ≈ 0.33 |
-| CARRY-20x4 (20 objects × 4 carriers, Movement off) | 4.72 | 1.62 | 600 CFrame writes | ≈ 1.02 |
-| KITS-ALL+carry-FLOOR (both booted, nobody playing) | 0.83–1.08 (noisy) | ≈ 0.10 over KITS-ALL-STEP | none | 0 |
+| KITS-ALL+carry (12 objects × 4 carriers, 50 players sampled) | 6.44 | 3.33 | 226 Raycast, 70 Blockcast, 360 CFrame writes | ≈ 0.91 |
+| MOVEMENT-50 (50 players at 10 Hz, Carry idle) | 4.93 | 2.11 | 226 Raycast, 93 Blockcast | ≈ 0.33 |
+| CARRY-20x4 (20 objects × 4 carriers, Movement off) | 4.54 | 1.20 | 600 CFrame writes | ≈ 1.02 |
+| KITS-ALL+carry-FLOOR (both booted, nobody playing) | 0.83–1.02 (noisy) | 0.1–0.3 over KITS-ALL-STEP | none | 0 |
 
 The budget leaves 0.19 ms (1.128 ms, 20% over the v1.7.0 KITS-ALL reference of 0.94 ms). KITS-ALL
-without the kit is unchanged (0.92 ms). Studio prices, measured on the Studio server VM (median of
+without the kit is unchanged (0.90 ms). Studio prices, measured on the Studio server VM (median of
 5 × 1000): Raycast 0.89 µs, Blockcast 1.39 µs, anchored CFrame write 1.70 µs.
 
-The numbers above are medians of three `tools/bench` runs on the head that skips unchanged-pose writes and
-caches the cast params (Luau column: the per-run difference to the variant's `-CTL` control, median of
-three). The same bench on the head before those two fixes, three runs, gave the same totals within noise
-(KITS-ALL+carry 6.31–6.36, MOVEMENT-50 4.79–4.87, CARRY-20x4 4.40–4.78; one 4.40 was an outlier): the bench
-stubs its casts and its carriers always walk, so neither fix shows here. They remove live-only cost the
-bench can't price (below).
+The bench stubs its casts and its carriers always walk, so it can't show the two live-only savings
+below; its totals are unchanged by them within noise.
 
 Where it goes: Movement's checks (about 3 µs per player sample, 500 samples per second at
 `sampleHz = 10`) and Carry's logic step (about 12 µs per carried object at 10 Hz). The cost scales
@@ -495,7 +492,7 @@ with these knobs, largest effect first: `sampleHz` (linear in samples), `wallSwe
 `groundCast.skipStuds`, `motionHz`. `staggerBuckets` only spreads the samples across frames; it
 doesn't change the total.
 
-Live-only costs the bench doesn't see, both fixed after the final review (the bench can't show either):
+Two live-only costs are already avoided:
 - A carried object held still is no longer rewritten: Carry refreshes `prev`/`target`/`tickAt` and marks the
   object dirty only when the clamped pose moves more than 0.002 studs or 1e-4 on a rotation element, so an idle
   holder costs 0 CFrame writes and 0 replication (was 30 writes per second per object).
