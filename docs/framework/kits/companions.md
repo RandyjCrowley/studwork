@@ -3,6 +3,7 @@
 Equip owned item copies and show them following their owner. Add `Items`, `Inventory` and
 `Companions` to `GameConfig.modules`; `Rarity`, `Economy`, `Rebirth` and `Plot` are optional.
 Code lives in `packages/kits/companions/Companions/`.
+After adding the module or its project mappings, run `tools/sync-projects` before linting.
 
 ## Quick start
 
@@ -244,6 +245,9 @@ A registration change rebuilds affected visuals rather than layering edits on ol
 
 Server and client registries are separate. Put the appearance function in a shared game module
 and register it on both sides: client for followers and thumbnails, server for Plot displays.
+Inside a server module, call `ctx.deps[Companions].registerLook` from `start(ctx)`,
+when dependency APIs are available; use `init(ctx)` only for extension registration.
+Require the shared appearance module at file scope before these non-yielding lifecycle callbacks.
 With Plot enabled, Companions registers a generic public `Plot.extensions.decorate` extension during initialization. That hook accepts
 any dependent module, runs before measuring and positioning the display, and re-sanitizes the
 result after decoration. It does not make Plot depend on Companions. The connection supplies

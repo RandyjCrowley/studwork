@@ -1,8 +1,8 @@
 # Companions
 
-Optional collection companion kit. Public configuration and intended behavior are in
+Optional collection companion kit. Public configuration and behavior are in
 [the kit guide](../../../docs/framework/kits/companions.md).
 
-This foundation defines the save, configuration, selectors and module wiring. Server equipment,
-client rendering and the default screen are explicit temporary stubs pending their implementations.
-Appearance and motion helpers are also temporary stubs. Calling a behavior stub raises a clear error.
+Enable Items, Inventory and Companions; mark eligible items with `companions = {}`.
+The server owns equipped copy uids and capped opt-in bonuses. Clients draw bounded local
+followers and provide a themed equip screen. Look callbacks can also style Plot displays.
