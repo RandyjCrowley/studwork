@@ -110,11 +110,12 @@ lists them as such.
 - `carry` kit (`packages/kits/carry/`, see [carry.md](docs/framework/kits/carry.md)):
   - **Carry:** objects carried by one or more players. The server drives them (anchored, CFrame
     interpolated on Heartbeat, rate-clamped, `CanQuery` off while carried). Includes hand-off,
-    throw-and-catch, join/leave, drop rules (a hard landing is decided once a descent has ended: a fall
-    at least the carriers' jump apex plus `hardLandingMarginStuds` high, with a carrier seen in the air,
-    so jumps, stairs and lifts never count), delivery zones (`Delivered` fires once per arming, with the
-    carrier list and timings), a kill plane, the `carryPickUp` / `carryDrop` / `carryHandOff`
-    actions, and touch, keyboard and gamepad bindings. Dropped objects go to a `CarryDropped`
+    throw-and-catch, join/leave, drop rules (a hard landing is decided at each fall's touchdown: a fall
+    at least the carriers' jump apex plus `hardLandingMarginStuds` high, counting at most their own rise
+    plus the highest single ledge under their path, with a carrier seen in the air, so jumps, jumps on
+    stairs, stairs, terraces of short ledges and lifts never count), delivery zones (`Delivered` fires
+    once per arming, with the carrier list and timings), a kill plane, the `carryPickUp` / `carryDrop` /
+    `carryHandOff` actions, and touch, keyboard and gamepad bindings. Dropped objects go to a `CarryDropped`
     collision group that excludes characters; `CanCollide` is never turned off by default.
   - **Movement:** a server-side movement validator. It checks a sliding-window speed cap with
     ping-aware lag allowance, a per-sample teleport cap, an analytic path sweep against tagged
@@ -543,19 +544,31 @@ the casts' collision filter). These Medium and Low findings stay open; paste as 
   Movement's `startRun`/`exempt`/`setSpeedCap` for a player who already left create a state that is
   never removed.
 - **Wobble** offsets Parts only; a Model gets `onWobble` events but no visual offset.
-- **Hard landing: what it can't see.** The rule is decided on the fall's height once the descent has ended,
-  so the landing's phase inside the tick and lag don't change it (15–40-stud falls drop 10 in 10 at every
-  phase, and under 300 ms jitter with a server hitch at the landing; jumps, a 1-stud jump down, stairs, ramps
-  and lifts at 12–20 studs/s never drop). Left over:
-  - The drop comes 0.2 s after the landing (1 s if the carriers' last observed position isn't on the
-    ground), not on the impact frame.
+- **Hard landing: what it can't see.** Each fall is decided at its touchdown on its height, so the landing's
+  phase inside the tick and lag don't change it (15–40-stud falls drop 10 in 10 at every phase, under 300 ms
+  jitter with a server hitch at the landing, and with a 1.3–2.9 s connection freeze at mid-height; a fall next
+  to or into a delivery zone, or a manual drop up to 0.4 s after the landing, is a hard landing 10 in 10).
+  Jumps on flat ground, a 1-stud jump down, one jump on 34° or 45° stairs or on a ramp, walking down stairs,
+  ramps and terraces of 3- or 5-stud ledges, and lifts at 12–20 studs/s never drop. Left over:
+  - **Stepped terrain is judged by its single ledges.** A fall counts at most the carriers' rise plus the
+    highest single ledge under the first carrier's path (a run of drops steeper than 63°). So a run across
+    terraces of short ledges that never touches down between them (a 20-stud free fall over 5-stud ledges
+    2 studs apart), or a slide down a slope gentler than 63°, doesn't count; a cliff, a hole or a steep
+    hillside does. Only the first carrier's path is profiled, and across a freeze the path in between is
+    taken as a straight line.
+  - **A freeze or hover in mid-air longer than 3 s** splits a fall: a 20-stud fall frozen 3.5 s at
+    mid-height drops 6 in 10 as `hardLanding`; the other 4 are released as `teleport` at the catch-up
+    (Movement's teleport check, or Carry's own with Movement off).
+  - **A manual drop, hand-off or throw while the carriers are still in the air** over ground at least the
+    minimum fall below them is a hard landing (the fall is about to land there).
   - A fall onto a lift that is itself moving down doesn't count (the ground under the carrier moved down).
   - A lift descending much faster than 20 studs/s can read as a fall on a laggy connection, if a freeze hides
-    the whole ride and the lift has stopped by the decision (seen once in 20 runs at 40 studs/s).
+    the whole ride and the lift has stopped by the decision (40 studs/s at 300 ms: 0 in 20 with Movement
+    off, 1 in 20 with it on).
   - The air test is a single ray down from the root: a carrier hanging over a ledge edge with only its
-    feet's edge on it reads as in the air (harmless unless the descent is also a fast, minimum-fall drop).
-  - Live-only: the ray's exclude list and collision group are checked by the Lune fake, not in Studio yet
-    (Studio hand check: walk a crate off a 15-stud ledge, down a staircase and onto a lift).
+    feet's edge on it reads as in the air (harmless unless the fall is also a fast, minimum-fall drop).
+  - Live-only: the rays' exclude list and collision group are checked by the Lune fake, not in Studio yet
+    (Studio hand check: walk a crate off a 15-stud ledge, down a staircase with a jump, and onto a lift).
 - **Held-still objects are written only on change:** while the clamped pose moves less than 0.002 studs
   (and 1e-4 per rotation element), Carry doesn't write the object, so game code that moves a held
   object while its carriers stand still isn't overwritten until they move.

@@ -169,13 +169,71 @@ function Server.new(): any
 	-- how far down the probe looks: far enough to find a lift's floor under a lagging rider
 	local PROBE_STUDS = 64
 
+	-- The ground profile under the first carrier's path for Landing (LEDGE_SLOPE / LEDGE_SPACING / LEDGE_SAMPLES): rays
+	-- straight down every LEDGE_SPACING studs from the previous probe's position (on the fall's first probe: the
+	-- anchor, where the carriers last stood, whose ground is its standing height) to `to`, whose ground `groundTo` the
+	-- probe's own ray found. A ledge is a run of drops each steeper than LEDGE_SLOPE; a stair riser is one of its own
+	-- height, a cliff, a hole or a steep hillside one of its full height. Returns the highest ledge of the open fall so
+	-- far, or math.huge when the fall has no anchor (its height then counts in full).
+	local function ledgeAlong(obj: any, to: vector, stand: number, groundTo: number): number
+		local fall = obj.fall
+		local from: vector? = obj.fallFrom
+		if fall.probes == 1 then
+			local anchor = fall.anchor
+			from = anchor
+			obj.fallRun, obj.fallLedge = 0, if anchor == nil then math.huge else 0
+			obj.fallG = if anchor ~= nil then anchor.y - stand else nil
+		end
+		obj.fallFrom = to
+		local prevG: number? = obj.fallG
+		if from == nil or prevG == nil then
+			obj.fallG = groundTo
+			return obj.fallLedge
+		end
+		local dx, dz = to.x - from.x, to.z - from.z
+		local dist = math.sqrt(dx * dx + dz * dz)
+		local n = math.clamp(math.ceil(dist / Landing.LEDGE_SPACING), 1, Landing.LEDGE_SAMPLES)
+		local spacing = dist / n
+		local topY = math.max(from.y, to.y)
+		local reach = topY - math.min(from.y, to.y) + stand + PROBE_STUDS
+		local run, ledge = obj.fallRun, obj.fallLedge
+		local g = prevG
+		for i = 1, n do
+			local was = g
+			if i == n then
+				g = groundTo
+			else
+				local a = i / n
+				local hit = world.cast(
+					vector.create(from.x + dx * a, topY, from.z + dz * a),
+					DOWN * reach,
+					landingCast
+				)
+				g = if hit ~= nil then topY - hit.distance else topY - reach
+			end
+			local drop = was - g
+			if drop > Landing.LEDGE_SLOPE * spacing then
+				run += drop
+				if run > ledge then
+					ledge = run
+				end
+			else
+				run = 0
+			end
+		end
+		obj.fallRun, obj.fallLedge, obj.fallG = run, ledge, g
+		return ledge
+	end
 	-- Landing's probe, on a tick the carried object went lower: is any carrier in the air (no ground within its
-	-- standing height + AIR_GAP), and is every carrier on the ground? A ray straight down from each accepted root
-	-- position (server-observed), against colliding parts only; characters and the carried object (CanQuery off)
-	-- are never ground. It also follows the part under the first carrier: the same part lower than it was is a
-	-- lift (`obj.fallRode`).
-	local function landingProbe(obj: any): (boolean, boolean)
+	-- standing height + AIR_GAP), is every carrier on the ground, how far above standing height are the carriers
+	-- still (their mean, when every one is on the ground), and the highest ledge under the first carrier's path
+	-- since the fall's anchor (`ledgeAlong`)? A ray straight down from each accepted root position (server-observed),
+	-- against colliding parts only; characters and the carried object (CanQuery off) are never ground. It also
+	-- follows the part under the first carrier: the same part lower than it was is a lift (`obj.fallRode`).
+	local function landingProbe(obj: any): (boolean, boolean, number, number)
 		local air, grounded = false, true
+		local gap = 0
+		local ledge = math.huge
 		for k, entry in occupied do
 			local facts = world.humanoidFacts(entry.player)
 			local stand = if facts ~= nil then facts.hipHeight + facts.rootHalfHeight else 3
@@ -188,6 +246,7 @@ function Server.new(): any
 			if d > stand + Landing.GROUND_SLACK then
 				grounded = false
 			end
+			gap += math.max(0, d - stand)
 			if k == 1 then
 				if obj.fall.probes == 1 then
 					obj.fallSup, obj.fallRode = nil, false
@@ -199,9 +258,10 @@ function Server.new(): any
 					end
 					obj.fallSup, obj.fallSupY = hit.instance, y
 				end
+				ledge = ledgeAlong(obj, entry.pos, stand, entry.pos.y - math.min(d, stand + PROBE_STUDS))
 			end
 		end
-		return air, grounded
+		return air, grounded, if #occupied > 0 then gap / #occupied else 0, ledge
 	end
 
 	-- at the decision: did the ground the first carrier was last seen over move down since (a lift that stopped)?
@@ -214,6 +274,20 @@ function Server.new(): any
 			return false
 		end
 		return world.boundsOf(sup).p.y < obj.fallSupY - Landing.DESCEND_EPS
+	end
+
+	-- the hard-landing params under `rules` (the shared table, refilled), or nil with hard landing off
+	local function landingParamsFor(rules: any): Landing.Params?
+		local hardLimit = rules.hardLandingSpeed
+		if type(hardLimit) ~= "number" then
+			return nil
+		end
+		local lp = landingParams
+		lp.gravity, lp.hardLandingSpeed = world.gravity(), hardLimit
+		lp.marginStuds = if type(rules.hardLandingMarginStuds) == "number"
+			then rules.hardLandingMarginStuds
+			else 0
+		return lp
 	end
 
 	local impl: any = {}
@@ -530,6 +604,22 @@ function Server.new(): any
 		signals.Dropped:Fire(obj.inst, reason, by)
 	end
 
+	-- Before anything else ends a carry (a delivery, a manual drop, a hand-off or throw, a release): an open fall
+	-- that already qualifies as a hard landing (Landing.pending, not a lift) drops the object as one first. True if
+	-- it did.
+	local function resolveFall(obj: any): boolean
+		local fall = obj.fall
+		if obj.state ~= "carried" or fall == nil or not fall.open then
+			return false
+		end
+		local lp = landingParamsFor(rulesFor(obj))
+		if lp == nil or Landing.pending(fall, lp) == nil or rodeDown(obj) then
+			return false
+		end
+		dropObject(obj, "hardLanding", nil)
+		return true
+	end
+
 	local function returnToSpawn(obj: any, reason: string)
 		freeAll(obj)
 		rest(obj, "idle")
@@ -543,6 +633,10 @@ function Server.new(): any
 		local index = slotOf(obj, player)
 		if index == nil then
 			return false
+		end
+		if resolveFall(obj) then
+			-- a fall that already qualifies ends the carry as a hard landing first (the slot is freed with it)
+			return true
 		end
 		local wasCarried = obj.state == "carried"
 		takeOut(obj, index)
@@ -649,6 +743,10 @@ function Server.new(): any
 			if inZone(zone, obj, pose, players) then
 				zoneBox(zone) -- a fresh read just before firing
 				if inZone(zone, obj, pose, players) then
+					if resolveFall(obj) then
+						-- a qualifying fall into (or onto the edge of) the zone is a hard landing, not a delivery
+						return true
+					end
 					local carriers: { any } = {}
 					for _, entry in players do
 						table.insert(carriers, entry.player)
@@ -781,25 +879,33 @@ function Server.new(): any
 			dropObject(obj, "stretch", nil)
 			return
 		end
-		-- hard landing (Landing.luau): the fall is decided once the descent has really ended, on its height (from
-		-- the server-observed clamped pose, so neither the landing's phase inside the tick nor lag changes it), on a
+		-- hard landing (Landing.luau): each fall is decided at its touchdown, on its height from its top (the last
+		-- supported height or the apex) to the carriers' ground (server-observed: neither the landing's phase inside
+		-- the tick, nor lag, nor the clamp's lag of the object behind the carriers (`target`) changes it), on a
 		-- carrier having been in the air (stairs, ramps and descending platforms keep ground underfoot) and on a
 		-- fall-like speed. The minimum fall sits above the carriers' own jump (`rise`) by hardLandingMarginStuds.
-		local hardLimit = rules.hardLandingSpeed
 		local moved = not samePose(pose, obj.target)
-		if type(hardLimit) == "number" then
+		local lp = landingParamsFor(rules)
+		if lp ~= nil then
 			local fall = obj.fall
 			if fall == nil then
 				fall = Landing.new(obj.target.p.y, obj.lastAt)
 				obj.fall = fall
 			end
-			local lp = landingParams
-			lp.gravity, lp.hardLandingSpeed = world.gravity(), hardLimit
-			lp.marginStuds = if type(rules.hardLandingMarginStuds) == "number"
-				then rules.hardLandingMarginStuds
-				else 0
 			if
-				Landing.step(fall, t, newPos.y, moved, rise, lp, landingProbe, obj) ~= nil
+				Landing.step(
+						fall,
+						t,
+						newPos.y,
+						moved,
+						rise,
+						lp,
+						landingProbe,
+						obj,
+						target.p.y,
+						occupied[1].pos
+					)
+					~= nil
 				and not rodeDown(obj)
 			then
 				dropObject(obj, "hardLanding", nil)
@@ -1258,10 +1364,22 @@ function Server.new(): any
 		end
 		local apart = vector.magnitude(giverCF.p - recvCF.p)
 		local objCF, size = world.boundsOf(obj.inst)
-		if
-			apart <= cfg.handOffRange
+		local adjacent = apart <= cfg.handOffRange
 			and Box.distance(objCF, size, recvCF.p) <= (obj.def.pickUpRadius or cfg.pickUpRadius)
-		then
+		if not adjacent then
+			if apart > cfg.throwRange then
+				return false, "tooFar"
+			end
+			if not cfg.massClasses[obj.def.massClass].throwable then
+				return false, "notThrowable"
+			end
+		end
+		if resolveFall(obj) then
+			-- a hand-off or throw that would go ahead: a qualifying fall ends the carry as a hard landing first, and
+			-- the giver no longer holds the object
+			return false, "notSoleHolder"
+		end
+		if adjacent then
 			-- adjacent: the slot is swapped in the same call
 			local t = now()
 			obj.slots[index] = toPlayer
@@ -1280,12 +1398,6 @@ function Server.new(): any
 			publish(obj)
 			signals.HandedOff:Fire(obj.inst, player, toPlayer, false)
 			return true, nil
-		end
-		if apart > cfg.throwRange then
-			return false, "tooFar"
-		end
-		if not cfg.massClasses[obj.def.massClass].throwable then
-			return false, "notThrowable"
 		end
 		-- throw: the thrower's slot frees at once; the object is unanchored, server-owned, launched
 		local t = now()

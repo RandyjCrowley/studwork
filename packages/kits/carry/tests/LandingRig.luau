@@ -9,6 +9,8 @@
 	  L.stepDown(o)   jump down an o.step-stud step every jump (a descending staircase of one step per jump)
 	  L.stairs(o)     walk down a staircase (1-stud steps) or a ramp of o.height studs
 	  L.platform(o)   ride a tagged platform down o.height studs at o.speed
+	  L.terrain(o, ground, boxes, path)   any ground profile (L.stairsTerrain / L.terraces / L.rampLedge) walked
+	                  along `path` (L.jumpOn: follows the ground with one jump; L.walker: gravity integrated)
 	Common o: movement (false | config), seed, jitter (true = rtt300), hitchAt (a server hitch at that time,
 	relative to the pick-up), jump (FakeWorld humanoid options: jumpPower/useJumpPower/jumpHeight/jumpVelocity).
 ]]
@@ -208,6 +210,153 @@ function L.hard(rig)
 		end
 	end
 	return n
+end
+
+-- Chained terrain (CarryLandingChains.spec): a ground profile `ground(x)` (feet height under x) with the boxes that
+-- make it, walked +X.
+
+-- a staircase (1-stud steps `run` deep) or a ramp from x0 down `height` studs: the top landing before it at
+-- `height`, the floor at 0 after it
+function L.stairsTerrain(x0, height, run, ramp)
+	local ground = function(x)
+		local d = x - x0
+		if d <= 0 then
+			return height
+		end
+		if d >= height * run then
+			return 0
+		end
+		if ramp then
+			return height - d / run
+		end
+		return height - math.ceil(d / run)
+	end
+	local boxes = { { V(x0 - 20, height - 0.5, 0), V(40, 1, 20) } }
+	if ramp then
+		-- a slope stands in as thin boxes (the cast only needs something under the feet)
+		for i = 0, height * 4 - 1 do
+			table.insert(
+				boxes,
+				{ V(x0 + (i + 0.5) * run / 4, height - (i + 1) / 4 - 0.5, 0), V(run / 4, 1, 20) }
+			)
+		end
+	else
+		for k = 1, height do
+			table.insert(boxes, { V(x0 + (k - 0.5) * run, height - k - 0.5, 0), V(run, 1, 20) })
+		end
+	end
+	table.insert(boxes, { V(x0 + height * run + 60, -0.5, 0), V(120, 1, 20) })
+	return ground, boxes
+end
+
+-- terraces: `n` ledges of `h` studs from x0, `tread` studs apart, the top at `top`
+function L.terraces(top, x0, h, tread, n)
+	local ground = function(x)
+		if x < x0 then
+			return top
+		end
+		return top - math.min(n, math.floor((x - x0) / tread) + 1) * h
+	end
+	local boxes = { { V(x0 - 20, top - 0.5, 0), V(40, 1, 20) } }
+	for k = 1, n - 1 do
+		table.insert(boxes, { V(x0 + (k - 0.5) * tread, top - k * h - 0.5, 0), V(tread, 1, 20) })
+	end
+	table.insert(boxes, { V(x0 + (n - 1) * tread + 60, top - n * h - 0.5, 0), V(120, 1, 20) })
+	return ground, boxes
+end
+
+-- a ramp from x0 down `rampHeight` studs (run 1.5), then a `ledge`-stud ledge to the floor at 0
+function L.rampLedge(x0, rampHeight, ledge)
+	local top = rampHeight + ledge
+	local x1 = x0 + rampHeight * 1.5
+	local ground = function(x)
+		if x < x0 then
+			return top
+		elseif x < x1 then
+			return top - (x - x0) / 1.5
+		end
+		return 0
+	end
+	local boxes = { { V(x0 - 20, top - 0.5, 0), V(40, 1, 20) }, { V(x1 + 63, -0.5, 0), V(126, 1, 20) } }
+	for i = 0, rampHeight * 4 - 1 do
+		table.insert(boxes, { V(x0 + (i + 0.5) * 1.5 / 4, top - (i + 1) / 4 - 0.5, 0), V(1.5 / 4, 1, 20) })
+	end
+	return ground, boxes
+end
+
+-- follows the ground (root = ground + 3) walking +X at `speed` after `delay`; one jump at v0 at client time `jumpAt`
+-- (the arc from the takeoff's ground until it meets the ground again)
+function L.jumpOn(ground, speed, v0, jumpAt, delay)
+	return function(s)
+		local x = speed * math.max(0, s - delay)
+		local base = ground(x) + 3
+		if jumpAt ~= nil and s >= jumpAt then
+			local u = s - jumpAt
+			local arc = ground(speed * math.max(0, jumpAt - delay)) + 3 + v0 * u - 0.5 * G * u * u
+			if arc > base then
+				return V(x, arc, 0)
+			end
+		end
+		return V(x, base, 0)
+	end
+end
+
+-- a walker with gravity integrated (1/600 s) over the ground, snapped onto it, walking +X at `speed` after `delay`;
+-- jumps (client times) at v0 when on the ground
+function L.walker(ground, speed, delay, jumps, v0, total)
+	local dt = 1 / 600
+	local ys = {}
+	local y = ground(0) + 3
+	local vy = 0
+	local nextJump = 1
+	local n = math.floor(total / dt) + 2
+	for i = 0, n do
+		local s = i * dt
+		local gy = ground(speed * math.max(0, s - delay)) + 3
+		if jumps[nextJump] ~= nil and s >= jumps[nextJump] and y <= gy + 1e-6 then
+			vy = v0
+			nextJump += 1
+		end
+		vy -= G * dt
+		y += vy * dt
+		if y <= gy then
+			y, vy = gy, 0
+		end
+		ys[i] = y
+	end
+	return function(s)
+		return V(speed * math.max(0, s - delay), ys[math.clamp(math.floor(s / dt), 0, n)], 0)
+	end
+end
+
+-- pick up a crate at the start of `ground` (built from `boxes`), follow `path`, run o.seconds
+function L.terrain(o, ground, boxes, path)
+	local rig = rigOf(o)
+	for _, b in boxes do
+		rig:box(b[1], b[2])
+	end
+	local p = player(rig, path, o)
+	local crate = rig:crate(V(0, ground(0) + 1, -3))
+	rig:settle()
+	assert(rig.carry.pickUp(p, crate), "pickUp")
+	rig.p, rig.crate = p, crate
+	if o.before then
+		o.before(rig)
+	end
+	return finish(rig, o, o.seconds or 8)
+end
+
+-- every event after the pick-up, as "Dropped:<reason>" / "<name>"
+function L.events(rig)
+	local out = {}
+	for _, e in rig.log do
+		if e.name == "Dropped" then
+			table.insert(out, "Dropped:" .. tostring(e.args[2]))
+		elseif e.name ~= "PickedUp" then
+			table.insert(out, e.name)
+		end
+	end
+	return table.concat(out, ",")
 end
 
 L.PICKUP = PICKUP
