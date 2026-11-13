@@ -12,6 +12,10 @@ defaults, strings, exported types), `server/` (server part), `client/` (tiny: `i
 
 Design and API: [docs/framework/kits/moderation.md](../../../../docs/framework/kits/moderation.md#admin).
 
+Two surfaces: the API (`ctx.deps[Admin]`, `StudWork.use(Admin)`: `can`, `allow`, the rank calls,
+`limitsOf`, ...) and the extensions (`ctx.depsExt[Admin]`, from a module's `init`: `registerAction`,
+`registerTab`, `onStaffMove`, ...); the kit page lists which is which.
+
 Files: `server/init.luau` (the part: roles, `can`/`allow`/`rankOfUserId`/`rankOfChecked`/`limitsOf`,
 extensions, the `run`/`fetch`/`panelOpen` actions, built-in actions, replication, panel delivery, console),
 `server/Check.luau` (config, ActionDef and TabDef checks), `server/Panel/init.luau` (the React

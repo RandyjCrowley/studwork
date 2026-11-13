@@ -156,8 +156,25 @@ merges it at release time and deletes this file. The kit page is
   whose group lookup hasn't finished, and Moderation and Reports used it as "not staff". Rather
   than change `rankOf` (frozen), Admin gained `rankOfChecked -> number?` (nil = unknown, never a
   group lookup); the rank rule refuses `unknown_rank` and the Reports viewer rule hides the report.
-  The Reports viewer rule never spends `groupLookupsPerMinute` (it falls back to the rank stored
-  with the report), so a busy Reports tab can't starve staff role resolution.
+  The Reports viewer rule never spends `groupLookupsPerMinute` (in-server and cached ranks only),
+  so a busy Reports tab can't starve staff role resolution.
+- **No rank remembered from filing time** (delta review, fix 2). The first fix stored the target's
+  rank with the report and used it when Admin didn't know the current rank; a player reported as
+  rank 0 and promoted later then stayed visible to lower staff, and a claimer's stale stored rank
+  let a lower rank override them. Reports now uses only the current rank (`rankOfChecked`): unknown
+  hides the report and refuses the resolve override; the field is gone from records and summaries
+  (`queue()` returns the documented `ReportSummary` fields only). Cost: with group roles, reports
+  about players who left are hidden from staff once Admin's group cache expires (known issue
+  below); trusted code and the console still see them.
+- **Caps unknown = no absent punish** (fix 2). When `Admin.limitsOf` errors, an absent-target
+  punish is refused (`"failed"`, audited) instead of being sent without caps.
+- **Ghost drops re-check after the remove** (fix 2). A sorted map has no conditional remove (an
+  `update` returning nil cancels), so `dropGhost` removes only while the record is closed and then
+  reads the record again: a submit writes its record before its index entry, so an entry removed by
+  a racing submit is found and written back.
+- **The Reports tab's reads per fetch are fixed** (fix 2): at most two index `range` reads per
+  fetch, page 1 starts a walk and later pages resume the staff member's walk for 30 s, so the cost
+  of a page click doesn't grow with `queue.maxOpen` (no schema cap needed).
 - **Audit reads are bounded** (final review H2). Every `ctx.data.shared` read is an `UpdateAsync`
   write, so a day read that touched every server's chunk cost one write per server. A day read now
   touches the directory plus `audit.chunksPerRead` (4) chunks, paged; the cache is time-only; the
@@ -207,11 +224,33 @@ merges it at release time and deletes this file. The kit page is
 - **Report outcome timing.** An accepted report waits for the note filter and two store writes
   before the "thanks" toast; a capped one answers at once, so a client timing the toast can tell
   them apart. Possible later: send the toast first and run `submit` in a spawned thread.
+- **Reports about players who left can be hidden with group roles.** The viewer rule uses only
+  ranks Admin knows without a lookup; with `ServerConfig.Admin.groups`, a player's rank is known
+  while they are in a server and for `groupCacheSeconds` (600) after. Later, reports about them
+  are hidden from staff (fail closed) until they are in a server again; `by = "server"` and the
+  console still list them. Games whose staff work the queue later can raise `groupCacheSeconds`.
+  Possible later: a budgeted background lookup for hidden targets on the tab.
+- **Deep Reports tab pages need paging forward.** A fetch reads at most two index pages, so a
+  page far past the staff member's current walk (e.g. jumping to page 40) is empty until the
+  pages before it were fetched within 30 s; `queue()` from code reads the whole index.
 - **Registered tab cells aren't filtered.** Admin sends a registered tab's string cells as given
   (at most 200 characters); a game must put only keys, numbers or already-filtered text there.
 - **`tools/new-project` can only pin a release tag** (`--tag vX.Y.Z`), so an unreleased kit on a
-  branch can't be tried in a fresh project without a local fixture remote. Proposed: `--ref
-  <branch|sha>` for trying a branch (never for a real game).
+  branch can't be tried in a fresh project, and `single-game-project.md` doesn't say so (seen in
+  both dogfoods). Workaround (on the kit page): clone the branch locally, make a local annotated
+  tag in that clone only, and pass the clone as `--url` with that `--tag`. Proposed: `--ref
+  <branch|sha>` for trying a branch (never for a real game; the lint keeps refusing an untagged
+  `studwork/` HEAD for publishing).
+- **`tools/make-module` scaffolds `framework = "^1.3.0"`.** A module that uses a v1.7.0+ kit (the
+  moderation kit needs `^1.7.0`) must raise it by hand. Proposed: scaffold
+  `"^<StudWork.VERSION major.minor>.0"` of the checkout running the tool.
+- **`tools/new-project`'s final hint names the game.** It prints new-game's "Next: ... `tools/dev
+  <name>`", but in a single-game project the tools take no game name (`tools/dev`). Proposed: a
+  single-game hint without the name.
+- **Generated specs are `--!nocheck` and testing.md doesn't say why.** `require(script.Parent.ServerConfig)`
+  (testing.md's own example) is "Unknown require" in a `--!strict` spec, since specs aren't in the
+  sourcemap. Proposed testing.md line: keep `--!nocheck` in specs (the scaffold's convention), or
+  cast requires `(require :: any)(...)` in a `--!strict` one. The kit page says this meanwhile.
 - **`tools/sync-projects` keeps a deleted `client/` mapping.** After `tools/make-module` and
   deleting the generated `client/` folder, the module's client mapping stays in
   `default.project.json` until removed by hand.
@@ -473,6 +512,7 @@ Still open (for the maintainer; the code is what the page describes):
 - **Known issues above that have a possible later fix:** report outcome timing, alt-account
   gaming of report caps, per-server staff limits, Admin-off limits, untouched report and audit
   index keys, `ctx.data.shared.get` (§24.3).
-- **Tooling seen in the first dogfood:** `tools/new-project --ref` and the stale `client/`
-  mapping kept by `tools/sync-projects` (known issues above); both are framework tools, not kit
-  code.
+- **Tooling seen in the dogfoods:** `tools/new-project --ref`, its single-game final hint,
+  `tools/make-module`'s `"^1.3.0"`, the stale `client/` mapping kept by `tools/sync-projects` and the
+  spec strictness note for testing.md (known issues above); all framework tools or shared docs, not
+  kit code.
