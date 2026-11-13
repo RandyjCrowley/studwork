@@ -94,7 +94,7 @@ changes.** The only test seam is kit-owned (see "The World seam").
    not the harness's userId-keyed map — convert it), `rootOf`, `humanoidFacts`, `seatOf`, `ping`,
    `gravity`, `killY`, `cast`, `blockcast`, `boundsOf`, `surfaceVelocityOf`, `tagged`,
    `onTagAdded`/`onTagRemoved`, `onCharacter`, `onServerMove`, `setCFrame`, `setRootCFrame`,
-   `anchor`/`unanchor`, `setCollide`, `setCollisionGroup`, `velocityOf`, `setVelocity`,
+   `anchor`/`unanchor`, `setCollide`, `setQuery`, `setCollisionGroup`, `velocityOf`, `setVelocity`,
    `setWalkSpeed`, `setAttribute`, `kick`. **Contract for `onCharacter`: your fake must call
    `fn("added", character)` for every player already present when a module subscribes** (most
    naturally: synchronously, right when `onCharacter` is called) **or Movement never produces a
@@ -136,6 +136,7 @@ a `World` adapter object**. This is a test seam owned by the kit, not a framewor
 export type HumanoidFacts = {
   alive: boolean, walkSpeed: number, jumpVelocity: number, -- JumpPower, or sqrt(2*g*JumpHeight)
   hipHeight: number, rootHalfHeight: number, state: string, -- state is informational only, never an exemption
+  collisionGroup: string?, -- the root part's CollisionGroup: Movement's casts use it as the character's group
 }
 export type Hit = { instance: any, position: vector, normal: vector, distance: number }
 export type World = {
@@ -160,13 +161,15 @@ export type World = {
   setRootCFrame: (player: Player, cf: CF) -> (),            -- Movement.teleport and resetPosition
   anchor: (inst: any) -> (), unanchor: (inst: any) -> (),   -- unanchor also SetNetworkOwner(nil) once unanchored
   setCollide: (inst: any, on: boolean) -> (), setCollisionGroup: (inst: any, group: string) -> (),
+  setQuery: (inst: any, on: boolean) -> (),                 -- CanQuery (every part of a model); off while carried
   velocityOf: (inst: any) -> vector,                        -- server-simulated (server-owned) assemblies only
   setVelocity: (inst: any, v: vector) -> (),
   setWalkSpeed: (player: Player, speed: number) -> (),
   setAttribute: (inst: any, name: string, value: any) -> (),
   kick: (player: Player, message: string) -> (),
 }
-export type CastOpts = { exclude: { any }?, collisionGroup: string?, ignoreCharacters: boolean? }
+export type CastOpts = { exclude: { any }?, collisionGroup: string?, ignoreCharacters: boolean?,
+  respectCanCollide: boolean? } -- RaycastParams.RespectCanCollide: skip CanCollide = false parts
 ```
 
 Each module's live adapter implements only the members it uses. The type is spelled the same in both,
@@ -195,7 +198,9 @@ fetches its own adapter.
 This decision is duplicated in `docs/pending/carry.md` (decisions part).
 
 **While carried, the object is anchored.** `CanCollide` is off only so the carriers' own characters
-don't bump into it: being anchored is what holds it in place. Carry writes its CFrame (a
+don't bump into it: being anchored is what holds it in place. `CanQuery` is off too, in lockstep with
+`CanCollide` (every way out of `carried` turns both back on), so no raycast that ignores `CanCollide`
+(the engine default, e.g. a game's own anti-cheat) hits the object sitting in front of its carrier. Carry writes its CFrame (a
 `CFrame` set for a part, `PivotTo` for a model):
 - at `motionHz` (default 30) from `ctx.lifecycle.onTick(1 / motionHz)`, which runs on Heartbeat;
 - each time interpolating between the last two **clamped** targets that Carry's logic tick
@@ -280,7 +285,7 @@ set as an attribute. So a client can name any carriable it can see, including on
 |---|---|---|
 | `idle` | resting, anchored | nobody |
 | `gathering` | resting where it was, anchored, not lifted | 1..min−1 carriers |
-| `carried` | anchored, `CanCollide` off, CFrame driven | min..max carriers |
+| `carried` | anchored, `CanCollide` and `CanQuery` off, CFrame driven | min..max carriers |
 | `thrown` | unanchored, server-owned, in flight | nobody. The thrower and receiver are recorded |
 | `dropped` | unanchored, server-owned, settling (then `idle`) | nobody |
 | `delivered` | wherever the game leaves it. **Terminal** until `Carry.reset` | nobody |
@@ -470,8 +475,12 @@ Rules per action:
 - **`tiltDegrees` / `stretchStuds`:** compared against step 3's `tilt`/`stretch`, after scaling by
   `fragility` (a threshold of `rule / fragility`; fragility 0 means never).
 - **`hardLandingSpeed`:** for a `carried` object, Carry tracks the clamped pivot's vertical speed per
-  tick. If the downward speed on the previous tick was above `hardLandingSpeed` and this tick's is
-  under 20% of it (landed), the object drops. Thrown objects can't hard-land: they either get caught or
+  tick and the highest point since it last stopped descending. If the downward speed on the previous
+  tick was above `hardLandingSpeed`, this tick's is under 20% of it (landed), **and** the object fell at
+  least `hardLandingSpeed² / (2 × Gravity)` (7.7 studs at the defaults, more than a JumpPower-50 jump's
+  6.4), the object drops. The height test makes it jitter-proof: a freeze then a catch-up squeezes a
+  normal jump's descent into one tick, which reads as a huge speed, but the height fallen is still only
+  the jump's. A tick with no vertical motion (a freeze) restarts the fall from there. Thrown objects can't hard-land: they either get caught or
   drop as `missedThrow`.
 - **`carrierDied`:** `onCharacter("died")` for any holder.
 - **`carrierLeft`:** the leaving carrier's slot frees, and `belowMin` decides what happens to the
@@ -563,8 +572,13 @@ object pushed, dropped or thrown into a zone doesn't count.
 ### Carry × Movement (works alone, works together)
 
 - **Reads:** `ctx.isEnabled(Movement)` is checked before every `ctx.deps[Movement]` access, because a
-  disabled optional dependency is an erroring proxy. Carry uses `lastValid` (accepted positions, the
-  trusted flag and the velocity for throw aim) and nothing else.
+  disabled optional dependency is an erroring proxy. Carry uses `active`, `lastValid` (accepted positions, the
+  trusted flag) and `velocity` (throw aim), and nothing else.
+- **Movement off = Movement absent:** before reading `lastValid` for a player, Carry asks
+  `Movement.active(player)`. It is false while Movement's flag is off (the kill switch), with no World,
+  and from the flag coming back on until that player's fresh baseline. Carry then uses the raw root and
+  its own clamp, exactly as with Movement not booted, instead of reading `(nil, false)` as an untrusted
+  carrier (which would drop every carried object and refuse every pick-up).
 - **`dropRules.carrierDisqualified`:**
   - `"runDisqualified"` (the default): Carry subscribes to `RunDisqualified`. That only fires for a game
     that uses runs and the `disqualifyRun` response.
@@ -870,7 +884,7 @@ type PlayerState = {
 | **`teleport`** | one sample's horizontal displacement (relative to a platform or seat if on one) > the teleport cap, **or** its drop below the descent bound (`details.descent = true`), **or** a respawn that settles away from the server's spawn placement (`details.respawn = true`) | sized for zero false positives (freezes up to 0.6 s; any gravity-consistent fall). Server moves anchor instead (below) |
 | **`volumeSweep`** | the segment `base → sample` (platform-relative start if on one) intersects a cached `hazard` or `noEntry` box: an **exact analytic segment-vs-OBB slab test** (segment moved into the volume's local space, then slabs). Fires `VolumeCrossed` for **every** kind, `checkpoint` included, and a strike only for `hazard`/`noEntry`. Only a `noEntry` crossing can revoke trust ("Response policy") | none. A crossing between samples counts as passing through. A real player who walks into a hazard has really touched it: that is the hazard rule working, not a false positive (a game sets `responses.volumeSweep = "log"` if its hazards are routine) |
 | **`noGround`** | airborne (no ground-cast hit within grounded distance) and `y > maxY` of the arc envelope while not rising | the envelope (Worked numbers): any jump the server's Humanoid allows, any gravity-consistent fall of any length. Verified climbing (below). Verified seat (below) |
-| **`wallSweep`** | a thin ray at root height from `wallFrom` to the sample (every `everySamples`-th sample, "Cheap path"), with `RaycastParams.CollisionGroup` set to the character's group and every character and carriable excluded. It hits a face, and a reverse ray hits a **parallel** face (dot ≤ −0.9), so a slab was crossed. The penetration is ≥ `minPenetrationStuds`, and the entry point is ≥ `edgeMarginStuds` from the entry face's edges (from `boundsOf`). Grazing, corner cuts and walking round a thin wall's end don't count | none. Client-only doors or parts must be non-colliding on the server too (a content rule; known issue) |
+| **`wallSweep`** | a thin ray at root height from `wallFrom` to the sample (every `everySamples`-th sample, "Cheap path"), with `RaycastParams.RespectCanCollide = true` and `RaycastParams.CollisionGroup` set to the character root's own group (`humanoidFacts().collisionGroup`), and every character excluded, so only parts the character would actually collide with count: `CanCollide = false` zones, checkpoints and carried objects, and parts in a group that doesn't collide with characters (dropped carry objects in `CarryDropped`, team doors), are never a wall. The ground cast uses the same filter. It hits a face, and a reverse ray hits a **parallel** face (dot ≤ −0.9), so a slab was crossed. The penetration is ≥ `minPenetrationStuds`, and the entry point is ≥ `edgeMarginStuds` from the entry face's edges (from `boundsOf`). Grazing, corner cuts and walking round a thin wall's end don't count | none. Client-only doors or parts must be non-colliding on the server too (a content rule; known issue) |
 | **`riseSpeed`** | one sample's upward displacement > the rise cap, **or** `y > maxY` while rising | the same envelope. Platform vertical speed. Verified climbing |
 
 ### Exemptions
@@ -976,6 +990,7 @@ export type MovementAPI = {
   exempt: (player: Player, seconds: number?, reason: string) -> (),
   strikes: (player: Player) -> { Strike },                            -- frozen copy, every recorded failure incl. "log"
   lastValid: (player: Player) -> (CFrame?, boolean),                  -- (accepted, trusted); nil before the first sample and while respawning
+  active: (player: Player?) -> boolean,                              -- policing now: false with the flag off, no World, or (for a player) until the fresh baseline after the flag is back on
   velocity: (player: Player) -> Vector3?,                             -- from the last two accepted samples (throw aim)
   registerVolume: (tag: string, kind: VolumeKind) -> (),
   registerPlatformSource: (fn: (part: BasePart, t: number) -> Vector3) -> (),  -- optional; client-simulated platforms only
@@ -1036,8 +1051,8 @@ is a userId argument. It is registered only when `ctx.isStudio`.
 
 ### Flags, leaving, rejoining
 
-- **Flag off:** no sampling, no strikes. `lastValid` returns `(nil, false)` (so Carry falls back to its
-  own clamp only).
+- **Flag off:** no sampling, no strikes. `lastValid` returns `(nil, false)` and `active()` returns
+  `false` (so Carry falls back to its own clamp only).
 - **Flag on again:** every player's next sample becomes a fresh, trusted baseline (`base`,
   `accepted`, `groundAt`), so nobody is compared against a stale position. There is no server position
   to compare it with, and turning a flag on is a server action, so no envelope applies. A player who

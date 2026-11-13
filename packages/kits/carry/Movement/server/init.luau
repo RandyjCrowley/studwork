@@ -46,7 +46,7 @@ local RESPONSES = { log = true, strike = true, resetPosition = true, disqualifyR
 local KINDS = { hazard = true, noEntry = true, checkpoint = true, platform = true, climbable = true }
 local INTEGRITY = { teleport = true, speed = true, wallSweep = true, noGround = true, riseSpeed = true }
 local MAX_STRIKES_KEPT = 500
-local CAST_GROUP = "Default" -- the collision group characters are in unless a game changes it
+local CAST_GROUP = "Default" -- the casts' collision group until the character's own group is known
 local WALL_BACKOFF = 0.1 -- studs the wall rays start outside the chord
 
 local ZERO = vector.create(0, 0, 0)
@@ -82,6 +82,7 @@ type State = {
 	disc: { () -> () },
 	-- baseline
 	hasBase: boolean,
+	flagRebase: boolean, -- the flag turned back on: no baseline yet, so `active(player)` is false
 	base: vector,
 	baseAt: number,
 	accepted: CFT?,
@@ -182,8 +183,12 @@ function Server.new(): any
 	local crossKind: { string } = {}
 	local crossInst: { any } = {}
 	local castCF: CFT = CF.new(ZERO)
-	local castOpts: any = { ignoreCharacters = true }
-	local wallOpts: any = { ignoreCharacters = true, collisionGroup = CAST_GROUP }
+	-- Every Movement cast asks "would the character collide with this?": RespectCanCollide skips CanCollide = false
+	-- parts (zones, checkpoints, carried objects; the engine's default would hit them), and the collision group is
+	-- the character root's own (set per sample from humanoidFacts), so parts in a group that doesn't collide with
+	-- characters (dropped carry objects, team/VIP doors) are skipped too.
+	local castOpts: any = { ignoreCharacters = true, respectCanCollide = true, collisionGroup = CAST_GROUP }
+	local wallOpts: any = { ignoreCharacters = true, respectCanCollide = true, collisionGroup = CAST_GROUP }
 	local groundSize = ZERO
 	local groundDir = ZERO
 
@@ -349,6 +354,7 @@ function Server.new(): any
 			hooked = false,
 			disc = {},
 			hasBase = false,
+			flagRebase = false,
 			base = ZERO,
 			baseAt = -math.huge,
 			accepted = nil,
@@ -409,6 +415,7 @@ function Server.new(): any
 	-- `accept`: also trust it and move `accepted` there.
 	local function rebase(st: State, now: number, pos: vector, cf: CFT, accept: boolean)
 		st.hasBase = true
+		st.flagRebase = false
 		st.base, st.baseAt = pos, now
 		Window.clear(st.win)
 		st.grounded, st.groundAt, st.y0, st.airAt = true, now, pos.y, nil
@@ -793,6 +800,9 @@ function Server.new(): any
 		if facts == nil or not facts.alive then
 			return
 		end
+		local group = facts.collisionGroup or CAST_GROUP
+		castOpts.collisionGroup = group
+		wallOpts.collisionGroup = group
 		if st.respawning then
 			if st.added then
 				respawnSample(st, now, pos, cf, facts)
@@ -1184,6 +1194,7 @@ function Server.new(): any
 			for _, st in states do
 				if not st.respawning then
 					st.hasBase = false
+					st.flagRebase = true
 					st.baseAt = -math.huge
 					st.anchor = nil
 				end
@@ -1273,6 +1284,22 @@ function Server.new(): any
 			return nil, false
 		end
 		return fromCF(st.accepted), st.trusted
+	end
+
+	-- Is Movement policing positions right now (for `player`, if given)? False with the flag off, with no World,
+	-- and from the flag turning back on until the player's fresh baseline. Carry falls back to its own clamp then,
+	-- exactly as with Movement absent, instead of reading lastValid's (nil, false) as "untrusted".
+	function api.active(player: any?): boolean
+		if world == nil or wasOff or not flagOn() then
+			return false
+		end
+		if player ~= nil then
+			local st = states[player]
+			if st ~= nil and st.flagRebase then
+				return false
+			end
+		end
+		return true
 	end
 
 	function api.velocity(player: any): any

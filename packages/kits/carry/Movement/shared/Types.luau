@@ -26,6 +26,9 @@ export type MovementAPI = {
 	exempt: (player: Player, seconds: number?, reason: string) -> (),
 	strikes: (player: Player) -> { Strike },
 	lastValid: (player: Player) -> (CFrame?, boolean), -- (accepted, trusted)
+	-- false while the flag is off or no World is attached, and (with a player) until that player's fresh baseline
+	-- after the flag turns back on: a caller then uses its own fallback (Carry: the raw root and its clamp)
+	active: (player: Player?) -> boolean,
 	velocity: (player: Player) -> Vector3?,
 	registerVolume: (tag: string, kind: VolumeKind) -> (),
 	registerPlatformSource: (fn: (part: BasePart, t: number) -> Vector3) -> (),

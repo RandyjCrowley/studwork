@@ -355,9 +355,16 @@ function Server.new(): any
 
 	-- accepted positions ------------------------------------------------------------------------------------
 
-	-- (cf?, trusted): Movement's lastValid when enabled, else the raw root (trusted: Carry's clamp polices it)
+	-- Movement booted AND policing this player now. Its flag off (the kill switch), no World, or the gap before a
+	-- fresh baseline after the flag comes back on all mean "Movement absent" here: Carry falls back to the raw root
+	-- and its own clamp instead of reading lastValid's (nil, false) as an untrusted carrier.
+	local function mvActive(player: any): boolean
+		return mvOn and ctx.deps[MovementRef].active(player) == true
+	end
+
+	-- (cf?, trusted): Movement's lastValid when active, else the raw root (trusted: Carry's clamp polices it)
 	local function accepted(player: any): (any, boolean)
-		if mvOn then
+		if mvActive(player) then
 			local cf, trusted = ctx.deps[MovementRef].lastValid(player)
 			if cf == nil then
 				return nil, false
@@ -392,7 +399,7 @@ function Server.new(): any
 		if cf == nil or not trusted then
 			return "untrusted", nil
 		end
-		if mvOn and vector.magnitude(rawP - cf.p) > agreeStuds(player) then
+		if mvActive(player) and vector.magnitude(rawP - cf.p) > agreeStuds(player) then
 			return "disagree", nil
 		end
 		return nil, cf
@@ -405,6 +412,7 @@ function Server.new(): any
 		world.setVelocity(obj.inst, ZERO)
 		world.anchor(obj.inst)
 		world.setCollide(obj.inst, true)
+		world.setQuery(obj.inst, true)
 		restoreGroup(obj)
 		obj.throw = nil
 		obj.noCollideUntil = nil
@@ -417,6 +425,10 @@ function Server.new(): any
 		world.setVelocity(obj.inst, ZERO)
 		world.anchor(obj.inst)
 		world.setCollide(obj.inst, false)
+		-- CanQuery off too: the held object sits in front of its carrier, and any raycast that doesn't respect
+		-- CanCollide (the engine default; a game's own anti-cheat or hit checks) would otherwise hit it. Every path
+		-- out of `carried` (rest, dropObject, the throw) turns it back on with CanCollide.
+		world.setQuery(obj.inst, false)
 		restoreGroup(obj)
 		obj.throw = nil
 		obj.noCollideUntil = nil
@@ -425,6 +437,7 @@ function Server.new(): any
 		obj.tickAt = now()
 		obj.lastAt = now()
 		obj.lastVY = nil
+		obj.peakY = nil
 		obj.dirty = false
 		setState(obj, "carried")
 	end
@@ -435,6 +448,7 @@ function Server.new(): any
 		world.unanchor(obj.inst)
 		world.setVelocity(obj.inst, ZERO)
 		world.setCollide(obj.inst, true) -- never off: a dropped object always keeps colliding with the world
+		world.setQuery(obj.inst, true)
 		assignGroup(obj)
 		if cfg.dropNoCollideSeconds ~= nil then
 			world.setCollide(obj.inst, false)
@@ -604,7 +618,7 @@ function Server.new(): any
 			if p ~= nil then
 				local cf, trusted = accepted(p)
 				if cf == nil then
-					impl.release(obj, p, if mvOn then "teleport" else "carrierLeft")
+					impl.release(obj, p, if mvActive(p) then "teleport" else "carrierLeft")
 				elseif not trusted and rules.untrustedCarrier then
 					impl.release(obj, p, "teleport")
 				else
@@ -697,14 +711,26 @@ function Server.new(): any
 			dropObject(obj, "stretch", nil)
 			return
 		end
+		-- hard landing: a fast descent that stops (speed) AND a fall at least as high as one that reaches
+		-- hardLandingSpeed under gravity (distance). The distance test is what makes it jitter-proof: a freeze then
+		-- a catch-up squeezes a normal jump's whole descent into one tick, which reads as a huge speed, but the
+		-- height fallen is still only the jump's. A frozen tick (no motion) restarts the fall from where it froze.
 		local hardLimit = rules.hardLandingSpeed
 		local vy = (newPos.y - obj.target.p.y) / math.max(dt, 1e-3)
+		local peakY = obj.peakY or obj.target.p.y
 		if type(hardLimit) == "number" and obj.lastVY ~= nil and obj.lastVY < -hardLimit then
-			if math.abs(vy) < 0.2 * math.abs(obj.lastVY) then
+			if
+				math.abs(vy) < 0.2 * math.abs(obj.lastVY)
+				and peakY - newPos.y >= hardLimit * hardLimit / (2 * world.gravity())
+			then
 				dropObject(obj, "hardLanding", nil)
 				return
 			end
 		end
+		if vy >= 0 or newPos.y > peakY then
+			peakY = newPos.y -- not descending: any later fall starts here
+		end
+		obj.peakY = peakY
 		obj.lastVY = vy
 
 		-- 6. motion
@@ -888,6 +914,9 @@ function Server.new(): any
 			return
 		end
 		local held = obj.count > 0
+		if obj.state == "carried" then
+			world.setQuery(inst, true) -- untagged mid-carry: don't leave it invisible to every query
+		end
 		freeAll(obj)
 		objects[inst] = nil
 		byId[obj.id] = nil
@@ -1183,9 +1212,10 @@ function Server.new(): any
 		obj.throw = { from = player, to = toPlayer, startedAt = t, deadline = t + cfg.catchWindowSeconds }
 		world.unanchor(obj.inst)
 		world.setCollide(obj.inst, true)
+		world.setQuery(obj.inst, true)
 		assignGroup(obj)
 		local velocity = ZERO
-		if mvOn then
+		if mvActive(toPlayer) then
 			velocity = asVector(ctx.deps[MovementRef].velocity(toPlayer))
 		end
 		world.setVelocity(

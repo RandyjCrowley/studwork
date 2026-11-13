@@ -25,8 +25,11 @@
 	client adopts the new position one `baseLatency` later, so snapshots sent before that are STALE
 	(old position) and arrive first.
 
-	World parts (fw:addPart): boxes with a CF and size; casts are analytic (ray / block vs OBB, hits
-	canCollide parts only, honouring exclude and `ignoredBy` collision groups); anchored parts with
+	World parts (fw:addPart): boxes with a CF and size; casts are analytic (ray / block vs OBB) with the
+	engine's filter: a cast hits every canQuery part, colliding or not, unless the opts say
+	respectCanCollide (then canCollide = false parts are skipped, like RaycastParams.RespectCanCollide);
+	it honours exclude, a part's `ignoredBy` groups, and fw:setCollidable(groupA, groupB, false) against
+	the opts' collisionGroup (a part in a group that doesn't collide with it is skipped); anchored parts with
 	`motion(t) -> CF` follow it on every advance (moving platforms); tags fire onTagAdded/Removed;
 	unanchored parts fall under gravity, land on anchored canCollide boxes (a part with CanCollide off
 	falls THROUGH them, like the engine) and are destroyed below killY (fw.destroyed).
@@ -206,6 +209,7 @@ function FakeWorld.new(opts)
 		_tagAdded = {}, -- [tag] = { fn }
 		_tagRemoved = {},
 		_nextPart = 0,
+		_noCollide = {}, -- [A][B] = true: collision groups A and B don't collide (both orders)
 	}
 
 	-- helpers ------------------------------------------------------------------------------------------
@@ -278,6 +282,7 @@ function FakeWorld.new(opts)
 				hipHeight = o.hipHeight or 2,
 				rootHalfHeight = o.rootHalfHeight or 1,
 				state = "Running",
+				collisionGroup = o.collisionGroup or "Default",
 			},
 			inWorkspace = true,
 			handlers = { character = {}, move = {} },
@@ -424,7 +429,10 @@ function FakeWorld.new(opts)
 	end
 
 	local function skipped(part, o)
-		if not part.canCollide or part.destroyedAt ~= nil then
+		if not part.canQuery or part.destroyedAt ~= nil then
+			return true
+		end
+		if o.respectCanCollide and not part.canCollide then
 			return true
 		end
 		if o.exclude then
@@ -434,7 +442,10 @@ function FakeWorld.new(opts)
 				end
 			end
 		end
-		if o.collisionGroup and part.ignoredBy[o.collisionGroup] then
+		if
+			o.collisionGroup
+			and (part.ignoredBy[o.collisionGroup] or not fw:collidable(part.collisionGroup, o.collisionGroup))
+		then
 			return true
 		end
 		return false
@@ -551,6 +562,10 @@ function FakeWorld.new(opts)
 
 	function world.setCollide(inst, on)
 		inst.canCollide = on
+	end
+
+	function world.setQuery(inst, on)
+		inst.canQuery = on
 	end
 
 	function world.setCollisionGroup(inst, group)
@@ -725,11 +740,11 @@ function FakeWorld.new(opts)
 
 	-- scripting: parts ---------------------------------------------------------------------------------------
 	--[[
-		fw:addPart({ name, position | cf, size (vector), tags = { "Tag" }, anchored (true), canCollide (true),
+		fw:addPart({ name, position | cf, size (vector), tags = { "Tag" }, anchored (true), canCollide (true), canQuery (true),
 		collisionGroup ("Default"), ignoredBy = { Group = true }, isModel, motion = function(t) -> CF,
 		surfaceVelocity (vector), velocity, attributes, className })
 		Returns the fake Instance: .Name, .ClassName, :GetAttribute, :IsA, :HasTag, and the fields cf,
-		size, anchored, canCollide, collisionGroup, velocity, attributes, tags, networkOwner.
+		size, anchored, canCollide, canQuery, collisionGroup, velocity, attributes, tags, networkOwner.
 	]]
 	function fw:addPart(o)
 		fw._nextPart += 1
@@ -742,6 +757,7 @@ function FakeWorld.new(opts)
 			tags = {},
 			anchored = o.anchored ~= false,
 			canCollide = o.canCollide ~= false,
+			canQuery = o.canQuery ~= false,
 			collisionGroup = o.collisionGroup or "Default",
 			ignoredBy = o.ignoredBy or {},
 			motion = o.motion,
@@ -754,6 +770,19 @@ function FakeWorld.new(opts)
 			fw:tag(part, tag)
 		end
 		return part
+	end
+
+	-- collision groups: every pair collides unless set otherwise (PhysicsService:CollisionGroupSetCollidable)
+	function fw:setCollidable(a, b, on)
+		local value = if on then nil else true
+		fw._noCollide[a] = fw._noCollide[a] or {}
+		fw._noCollide[b] = fw._noCollide[b] or {}
+		fw._noCollide[a][b] = value
+		fw._noCollide[b][a] = value
+	end
+	function fw:collidable(a, b)
+		local row = fw._noCollide[a or "Default"]
+		return row == nil or row[b or "Default"] == nil
 	end
 
 	function fw:addGround(topY, size)

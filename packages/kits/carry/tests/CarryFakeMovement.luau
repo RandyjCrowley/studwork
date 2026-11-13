@@ -30,6 +30,9 @@ function CarryFakeMovement.new(fw)
 			end
 			return cf, mv.trusted[player] ~= false
 		end,
+		active = function()
+			return true
+		end,
 		velocity = function(player)
 			return mv.velocities[player]
 		end,

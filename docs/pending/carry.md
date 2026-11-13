@@ -251,8 +251,9 @@ modules go under "## Carry kit"**, with kit folder `Carry` (`Modules.kitFolder("
 - **actions (client):** `carryPickUp(objectId)`, `carryDrop(objectId)`, `carryHandOff(objectId, toUserId)`.
 - **signals:** `PickedUp(player, object, slot)`, `Dropped(object, reason, by?)`, `HandedOff(object,
   from, to, thrown)`, `Delivered(object, zone, carriers, timings)`, `Returned(object, reason)`.
-- **Uses:** Movement (optional): `lastValid`, `velocity`, `signals.RunDisqualified`/`Strike`. Without
-  Movement it uses the raw root under Carry's own clamp.
+- **Uses:** Movement (optional): `active`, `lastValid`, `velocity`, `signals.RunDisqualified`/`Strike`.
+  Without Movement, or while `Movement.active(player)` is false (its flag off), it uses the raw root
+  under Carry's own clamp.
 - **Replicated `extra`:** `carry:<objectId>` (`setAll`, one encoded string per object, set on state
   changes only). **Save section:** none.
 
@@ -262,7 +263,7 @@ modules go under "## Carry kit"**, with kit folder `Carry` (`Modules.kitFolder("
   - runs: `startRun(player, runId)`, `endRun(player, runId) -> (eligible, strikes)`;
   - server moves: `teleport(player, cframe)`, `exempt(player, seconds?, reason)`;
   - reads: `strikes(player) -> { Strike }`, `lastValid(player) -> (CFrame?, trusted)`,
-    `velocity(player) -> Vector3?`;
+    `active(player?) -> boolean` (policing now: false with the flag off), `velocity(player) -> Vector3?`;
   - setup: `registerVolume(tag, kind)`, `registerPlatformSource(fn)`, `setSpeedCap(player, studsPerSec?)`,
     `setResponse(check, response)`;
   - test seam: `useWorld(world)`.
@@ -366,6 +367,23 @@ the fallback entry from carry.md "Engine facts Phase 1 must verify in Studio", i
 (The same. If the KITS-ALL+carry bench still misses ≤ 1.128 ms after two optimization passes, add the
 entry here with both numbers and the cadence knobs: `wallSweep.everySamples`, `groundCast.skipStuds`,
 `motionHz`, `sampleHz`.)
+
+### Studio fix 1 (fix builder)
+
+The Studio pass found a fixture bug every Lune spec missed, because the testkit's fake instances accept
+any property write. Paste as a known issue (a future framework issue: validate fake property names):
+
+```markdown
+### The Lune testkit's fake instances accept any property, settable or not (v1.8.0)
+
+The harness's fake `Instance`s take any key: `part.Tags = {...}` or `part.ClassName = "TrussPart"`
+pass every spec and sim, while the engine throws (`Tags is not a valid member of Part`; `ClassName` is
+read-only) and the place never boots. Any kit's or game's world-building code can hit this. Apply
+tags with `CollectionService:AddTag`, choose the class at `Instance.new`, and boot new world-building
+code in Studio once. The carry kit's `FakeWorld` casts now use the engine's filter (`CanQuery`, then
+`RespectCanCollide`, then collision groups), but they remain analytic boxes, not the engine's
+raycaster.
+```
 
 ### Perf fix 1 (carry perf fixer)
 
