@@ -962,10 +962,8 @@ function Server.new(): any
 		local d = Period.day(t, cfg.utcOffsetHours)
 		local w = Period.week(t, cfg.utcOffsetHours, cfg.weekStartsOn)
 		if d ~= lastDay or w ~= lastWeek then
-			if lastDay ~= nil then
-				for player in mem do
-					queueRotation(player)
-				end
+			for player in mem do
+				queueRotation(player)
 			end
 			lastDay, lastWeek = d, w
 		end
@@ -1790,6 +1788,8 @@ function Server.new(): any
 
 	function part.start(_context: any)
 		initDone = true
+		lastDay = Period.day(now(), cfg.utcOffsetHours)
+		lastWeek = Period.week(now(), cfg.utcOffsetHours, cfg.weekStartsOn)
 		local enabled = enabledMap()
 		local errors = Validate.check(cfg, {
 			enabled = enabled,
