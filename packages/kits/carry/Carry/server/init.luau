@@ -44,6 +44,7 @@ local Codec = require(Shared:WaitForChild("Codec"))
 local WorldModule = require(Shared:WaitForChild("World"))
 
 local Engine = require(script.Engine)
+local Landing = require(script.Landing)
 local Rules = require(script.Rules)
 local SignalTable = require(script.SignalTable)
 local Throw = require(script.Throw)
@@ -162,6 +163,58 @@ function Server.new(): any
 	local implied: { [number]: vector } = {}
 	local speeds: { number } = {}
 	local clampParams = { speed = 0, dt = 0, maxDt = 0, riseSpeed = 0, fallSpeed = 0 }
+	local landingParams: Landing.Params = { gravity = 196.2, hardLandingSpeed = 0, marginStuds = 0 }
+	local landingCast = { respectCanCollide = true, ignoreCharacters = true, collisionGroup = nil :: string? }
+	local DOWN = vector.create(0, -1, 0)
+	-- how far down the probe looks: far enough to find a lift's floor under a lagging rider
+	local PROBE_STUDS = 64
+
+	-- Landing's probe, on a tick the carried object went lower: is any carrier in the air (no ground within its
+	-- standing height + AIR_GAP), and is every carrier on the ground? A ray straight down from each accepted root
+	-- position (server-observed), against colliding parts only; characters and the carried object (CanQuery off)
+	-- are never ground. It also follows the part under the first carrier: the same part lower than it was is a
+	-- lift (`obj.fallRode`).
+	local function landingProbe(obj: any): (boolean, boolean)
+		local air, grounded = false, true
+		for k, entry in occupied do
+			local facts = world.humanoidFacts(entry.player)
+			local stand = if facts ~= nil then facts.hipHeight + facts.rootHalfHeight else 3
+			landingCast.collisionGroup = if facts ~= nil then facts.collisionGroup else nil
+			local hit = world.cast(entry.pos, DOWN * (stand + PROBE_STUDS), landingCast)
+			local d = if hit ~= nil then hit.distance else math.huge
+			if d > stand + Landing.AIR_GAP then
+				air = true
+			end
+			if d > stand + Landing.GROUND_SLACK then
+				grounded = false
+			end
+			if k == 1 then
+				if obj.fall.probes == 1 then
+					obj.fallSup, obj.fallRode = nil, false
+				end
+				if hit ~= nil then
+					local y = world.boundsOf(hit.instance).p.y
+					if hit.instance == obj.fallSup and y < obj.fallSupY - Landing.DESCEND_EPS then
+						obj.fallRode = true
+					end
+					obj.fallSup, obj.fallSupY = hit.instance, y
+				end
+			end
+		end
+		return air, grounded
+	end
+
+	-- at the decision: did the ground the first carrier was last seen over move down since (a lift that stopped)?
+	local function rodeDown(obj: any): boolean
+		if obj.fallRode then
+			return true
+		end
+		local sup = obj.fallSup
+		if sup == nil then
+			return false
+		end
+		return world.boundsOf(sup).p.y < obj.fallSupY - Landing.DESCEND_EPS
+	end
 
 	local impl: any = {}
 
@@ -454,8 +507,7 @@ function Server.new(): any
 		obj.prev, obj.target = cf, cf
 		obj.tickAt = now()
 		obj.lastAt = now()
-		obj.lastVY = nil
-		obj.peakY = nil
+		obj.fall = nil
 		obj.dirty = false
 		setState(obj, "carried")
 	end
@@ -729,33 +781,39 @@ function Server.new(): any
 			dropObject(obj, "stretch", nil)
 			return
 		end
-		-- hard landing: a fast descent that stops (speed) AND a fall at least as high as one that reaches
-		-- hardLandingSpeed under gravity (distance). The distance test is what makes it jitter-proof: a freeze then
-		-- a catch-up squeezes a normal jump's whole descent into one tick, which reads as a huge speed, but the
-		-- height fallen is still only the jump's. A frozen tick (no motion) restarts the fall from where it froze.
+		-- hard landing (Landing.luau): the fall is decided once the descent has really ended, on its height (from
+		-- the server-observed clamped pose, so neither the landing's phase inside the tick nor lag changes it), on a
+		-- carrier having been in the air (stairs, ramps and descending platforms keep ground underfoot) and on a
+		-- fall-like speed. The minimum fall sits above the carriers' own jump (`rise`) by hardLandingMarginStuds.
 		local hardLimit = rules.hardLandingSpeed
-		local vy = (newPos.y - obj.target.p.y) / math.max(dt, 1e-3)
-		local peakY = obj.peakY or obj.target.p.y
-		if type(hardLimit) == "number" and obj.lastVY ~= nil and obj.lastVY < -hardLimit then
+		local moved = not samePose(pose, obj.target)
+		if type(hardLimit) == "number" then
+			local fall = obj.fall
+			if fall == nil then
+				fall = Landing.new(obj.target.p.y, obj.lastAt)
+				obj.fall = fall
+			end
+			local lp = landingParams
+			lp.gravity, lp.hardLandingSpeed = world.gravity(), hardLimit
+			lp.marginStuds = if type(rules.hardLandingMarginStuds) == "number"
+				then rules.hardLandingMarginStuds
+				else 0
 			if
-				math.abs(vy) < 0.2 * math.abs(obj.lastVY)
-				and peakY - newPos.y >= hardLimit * hardLimit / (2 * world.gravity())
+				Landing.step(fall, t, newPos.y, moved, rise, lp, landingProbe, obj) ~= nil
+				and not rodeDown(obj)
 			then
 				dropObject(obj, "hardLanding", nil)
 				return
 			end
+		else
+			obj.fall = nil
 		end
-		if vy >= 0 or newPos.y > peakY then
-			peakY = newPos.y -- not descending: any later fall starts here
-		end
-		obj.peakY = peakY
-		obj.lastVY = vy
 
 		-- 6. motion
 		-- An unchanged pose leaves prev/target/tickAt/dirty alone: a lerp in progress still finishes at the
 		-- target, then writes stop. (`obj.target` is the base of the next clamp step and of the fall tracking
 		-- above, so it only moves when the pose does.)
-		if not samePose(pose, obj.target) then
+		if moved then
 			obj.prev = obj.target
 			obj.target = pose
 			obj.tickAt = t

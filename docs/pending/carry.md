@@ -110,8 +110,9 @@ lists them as such.
 - `carry` kit (`packages/kits/carry/`, see [carry.md](docs/framework/kits/carry.md)):
   - **Carry:** objects carried by one or more players. The server drives them (anchored, CFrame
     interpolated on Heartbeat, rate-clamped, `CanQuery` off while carried). Includes hand-off,
-    throw-and-catch, join/leave, drop rules (a hard landing needs both the speed and a minimum fall
-    height, so a jump never counts), delivery zones (`Delivered` fires once per arming, with the
+    throw-and-catch, join/leave, drop rules (a hard landing is decided once a descent has ended: a fall
+    at least the carriers' jump apex plus `hardLandingMarginStuds` high, with a carrier seen in the air,
+    so jumps, stairs and lifts never count), delivery zones (`Delivered` fires once per arming, with the
     carrier list and timings), a kill plane, the `carryPickUp` / `carryDrop` / `carryHandOff`
     actions, and touch, keyboard and gamepad bindings. Dropped objects go to a `CarryDropped`
     collision group that excludes characters; `CanCollide` is never turned off by default.
@@ -542,17 +543,19 @@ the casts' collision filter). These Medium and Low findings stay open; paste as 
   Movement's `startRun`/`exempt`/`setSpeedCap` for a player who already left create a state that is
   never removed.
 - **Wobble** offsets Parts only; a Model gets `onWobble` events but no visual offset.
-- **Hard landing is unreliable on real falls.** The rule needs a tick faster than `hardLandingSpeed`
-  followed by a tick under 20% of it, judged on 0.1 s averages, so whether a fall fires depends on
-  where the landing falls inside the tick: with no lag, 15–40-stud falls drop the object only 3–8
-  times in 10 (a 30-stud fall keeps it 7 in 10). A fragile object's cliff shortcut usually works.
-  Suggested fix: decide on the height fallen once the descent has really stopped.
-- **Hard-landing floor vs the game's jump:** the minimum fall `hardLandingSpeed² / (2 × gravity)` is
-  7.7 studs at the defaults, only 0.5 above the default `JumpHeight` of 7.2. On a 300 ms connection
-  jumping down a 1-stud step drops the object about 2 seeds in 10; a game with `JumpPower` 60 drops it
-  on flat-ground jumps even with no lag. Raise `hardLandingSpeed` above the carriers' jump velocity
-  (plus margin) in games with higher jumps. A freeze or stall in the last 7.7 studs of a fall also
-  hides the landing.
+- **Hard landing: what it can't see.** The rule is decided on the fall's height once the descent has ended,
+  so the landing's phase inside the tick and lag don't change it (15–40-stud falls drop 10 in 10 at every
+  phase, and under 300 ms jitter with a server hitch at the landing; jumps, a 1-stud jump down, stairs, ramps
+  and lifts at 12–20 studs/s never drop). Left over:
+  - The drop comes 0.2 s after the landing (1 s if the carriers' last observed position isn't on the
+    ground), not on the impact frame.
+  - A fall onto a lift that is itself moving down doesn't count (the ground under the carrier moved down).
+  - A lift descending much faster than 20 studs/s can read as a fall on a laggy connection, if a freeze hides
+    the whole ride and the lift has stopped by the decision (seen once in 20 runs at 40 studs/s).
+  - The air test is a single ray down from the root: a carrier hanging over a ledge edge with only its
+    feet's edge on it reads as in the air (harmless unless the descent is also a fast, minimum-fall drop).
+  - Live-only: the ray's exclude list and collision group are checked by the Lune fake, not in Studio yet
+    (Studio hand check: walk a crate off a 15-stud ledge, down a staircase and onto a lift).
 - **Held-still objects are written only on change:** while the clamped pose moves less than 0.002 studs
   (and 1e-4 per rotation element), Carry doesn't write the object, so game code that moves a held
   object while its carriers stand still isn't overwritten until they move.

@@ -41,6 +41,7 @@ return StudWork.defineModule({
 				tiltDegrees = "any?", -- number, or nil / false for never
 				stretchStuds = "any?",
 				hardLandingSpeed = "any?",
+				hardLandingMarginStuds = "number(0..)?", -- the minimum fall above the carriers' jump apex
 				carrierDied = "boolean?",
 				carrierLeft = '"drop"|"returnToSpawn"?',
 				carrierDisqualified = '"off"|"runDisqualified"|"strike"?',
@@ -100,6 +101,7 @@ return StudWork.defineModule({
 				tiltDegrees = 50,
 				stretchStuds = 8,
 				hardLandingSpeed = 55,
+				hardLandingMarginStuds = 4,
 				carrierDied = true,
 				carrierLeft = "drop",
 				carrierDisqualified = "runDisqualified",
