@@ -61,6 +61,9 @@ export type ContextFn = (targetUserId: number, target: Player?) -> { [string]: s
 export type API = {
 	submit: (reporter: Player, targetUserId: number, category: string, note: string?) -> (boolean, string?),
 	queue: (opts: { by: Actor, status: string?, limit: number? }) -> (boolean, any),
+	-- (builder addition) the full record of one report (needs reports.read; reporters only with
+	-- reports.reporters): the one place notes are read
+	detail: (reportId: string, opts: { by: Actor }) -> (boolean, any),
 	claim: (reportId: string, opts: { by: Actor }) -> (boolean, string?),
 	resolve: (
 		reportId: string,
@@ -79,6 +82,7 @@ export type Extensions = {
 export type ClientAPI = {
 	open: (targetUserId: number?) -> (),
 	recent: () -> { RecentPlayer },
+	read: any, -- (builder addition) the Report screen's pure view state (client/State.luau)
 	actions: { submit: (targetUserId: number, category: string, note: string?) -> () },
 }
 
@@ -159,6 +163,8 @@ return StudWork.defineModule({
 			["Reports.note"] = "Add a note (optional)",
 			["Reports.submit"] = "Send report",
 			["Reports.cancel"] = "Cancel",
+			["Reports.back"] = "Back",
+			["Reports.done"] = "Done",
 			["Reports.thanks"] = "Thanks! Our team will look at your report.",
 			["Reports.disabled"] = "Reports are switched off right now",
 			["Reports.block"] = "Block this player too?",
