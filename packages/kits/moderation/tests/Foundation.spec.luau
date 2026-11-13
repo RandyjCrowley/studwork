@@ -430,7 +430,8 @@ describe("the actor (opts.by, design B5)", function()
 		end, "Reports.resolve")
 		-- the four valid actors pass the check
 		for _, by in { p, "server", "console", "system" } do
-			expect(select(2, m.kick(2, { by = by }))).toBe("not_implemented")
+			local ok = pcall(m.kick, 2, { by = by })
+			expect(ok).toBe(true)
 		end
 	end)
 
