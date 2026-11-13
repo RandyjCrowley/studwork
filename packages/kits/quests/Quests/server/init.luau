@@ -142,7 +142,6 @@ function Server.new(): any
 	local lastWeek: number? = nil
 	local nextPoll = 0
 	local primaryCurrency: string? = nil
-	local pollBuiltin: { string } = {} -- value sources whose module signal isn't reachable
 
 	--------------------------------------------------------------------------
 	-- Helpers
@@ -334,7 +333,7 @@ function Server.new(): any
 			srcIndex = {}, -- source name -> { entry }
 			dirty = {}, -- [questId] = true: live values changed since the last send
 			anyDirty = false,
-			lastSend = -math.huge,
+			nextSend = -math.huge, -- the earliest module time of the next extra.prog send
 			progOut = {},
 			progShape = true,
 			boardSig = nil,
@@ -655,6 +654,18 @@ function Server.new(): any
 		end
 	end
 
+	-- The staggered per-player cadence: with replicateSeconds R > 1 a player's sends sit on its own
+	-- grid (phase userId % ceil(R), step R), so the players' sends spread over the ticks instead of
+	-- all landing on one; consecutive sends are always at least R apart. R <= 1: every R seconds.
+	local function nextSendAt(player: any, t: number): number
+		local r = cfg.replicateSeconds
+		if r <= 1 then
+			return t + r
+		end
+		local phase = player.UserId % math.ceil(r)
+		return phase + math.ceil((t + r - phase) / r) * r
+	end
+
 	local function sendProg(player: any)
 		local m = mem[player]
 		if m == nil then
@@ -703,10 +714,12 @@ function Server.new(): any
 				end
 			end
 		end
+		-- frozen: ctx.replicate.set then re-copies only the arrays that are new since the last send
+		table.freeze(out)
 		m.progOut = out
-		m.dirty = {}
+		table.clear(m.dirty)
 		m.anyDirty = false
-		m.lastSend = now()
+		m.nextSend = nextSendAt(player, now())
 		ctx.replicate.set(player, "prog", out)
 		for _, id in moved do
 			signals.Progressed:Fire(player, id, out[id])
@@ -1084,13 +1097,8 @@ function Server.new(): any
 						readValues(player, name)
 					end
 				end
-				for _, name in pollBuiltin do
-					if m.srcIndex[name] ~= nil then
-						readValues(player, name)
-					end
-				end
 			end
-			if m.anyDirty and t - m.lastSend >= cfg.replicateSeconds then
+			if m.anyDirty and t >= m.nextSend then
 				sendProg(player)
 			end
 		end
@@ -1262,11 +1270,16 @@ function Server.new(): any
 	local api: any = {}
 
 	function api.progress(player: any, key: any, amount: any): boolean
-		needPlayer("progress", player)
-		needString("progress", "key", key)
-		-- the hot path: `mem` holds exactly the players loaded here (onLoaded .. onPlayerRemoving)
+		-- the hot path: `mem` holds exactly the players loaded here (onLoaded .. onPlayerRemoving),
+		-- so a hit is a valid player and the (pcall) player check runs only on a miss
 		local m = mem[player]
-		if m == nil or not m.ready or (cfg.flag ~= nil and not isOn()) then
+		if m == nil then
+			needPlayer("progress", player)
+			needString("progress", "key", key)
+			return false
+		end
+		needString("progress", "key", key)
+		if not m.ready or (cfg.flag ~= nil and not isOn()) then
 			return false
 		end
 		local n = if amount == nil then 1 else amount
@@ -1960,11 +1973,10 @@ function Server.new(): any
 						signal:Connect(function(...: any)
 							onDepSignal(moduleName, signalName, { ... })
 						end)
-					elseif table.find(pollBuiltin, VALUE_SOURCE_OF[moduleName]) == nil then
-						-- the module doesn't expose it through its api: poll its value source
-						table.insert(pollBuiltin, VALUE_SOURCE_OF[moduleName])
-						ctx.log.debug(
-							`{moduleName}.signals.{signalName} unavailable: polling '{VALUE_SOURCE_OF[moduleName]}'`
+					else
+						-- the page re-reads built-in sources only on their module's signal (no poll)
+						ctx.log.warn(
+							`{moduleName}.signals.{signalName} unavailable: '{VALUE_SOURCE_OF[moduleName]}' is read only on load and rebuild`
 						)
 					end
 				end

@@ -4,7 +4,16 @@ Everything the `quests` kit would change in files this round may not edit (a par
 another v1.8.0 kit in the same repo). The integrator applies each section after merging both kits,
 then deletes this file. Builders append under **Builder notes** at the end, never above it.
 
-Framework files touched: **none** (planned; builders list any here, with why).
+Framework files touched (builders list any here, with why):
+- `packages/framework/server/Replication/init.luau` (F1 perf): `ctx.replicate.set` copies a frozen
+  value with `Snapshot.copyShared` against the last value set for that key (new `extraViews` entry
+  field), so unchanged frozen subtrees keep their wire copy and charm-sync's diff skips them, as for
+  `data`. Without it the page's "only quests that changed get a new table" never reached the wire.
+  Spec: `packages/framework/test/ReplicationReuse.spec.luau` (new describe; fails without it).
+
+Other kits touched (F1 perf, with the orchestrator's brief): `packages/kits/engagement/Leaderboards/server/init.luau`
+(one line: `signals` is `setmetatable({}, {})`) and `packages/kits/engagement/tests/Leaderboards.spec.luau`
+(new `signals` describe; fails without it).
 
 Edits outside the kit made on the branch with the orchestrator's OK (all by builder A; see sections
 9 and 10): tool-generated `*.project.json` entries (`tools/sync-projects`, sandbox and templates
@@ -40,6 +49,22 @@ included), the `tools/lune/NewGame.spec.luau` count (15 -> 17), and the kit-owne
   Studio-only console commands to force states.
 - `tools/bench` variant `KITS-QUESTS`: KITS-ALL plus Quests and Goals, 50 players with 10 active
   quests progressed every tick.
+```
+
+Under `### Changed`:
+
+```markdown
+- `ctx.replicate.set` with a frozen table reuses the wire copy of every subtree that is the same
+  table as in the last value set for that key, so charm-sync's diff skips unchanged entries (as it
+  already did for `data`). Unfrozen values are still copied whole.
+```
+
+Under `### Fixed`:
+
+```markdown
+- Leaderboards: `signals.BoardRefreshed` is reachable through the module's api
+  (`StudWork.use(Leaderboards).signals.BoardRefreshed` was nil: the signals table was a plain table
+  the framework copied before `init` created the signal).
 ```
 
 ## 2. `docs/decisions.md` (a new `v1.8.0: quests kit` section)
@@ -509,19 +534,7 @@ progressing 10 quests every tick); or a small additive framework change, `ctx.re
 reusing the last copy of frozen subtrees (`Snapshot.copyShared`, already used for `data`), which
 makes the page's "only quests that changed get a new table" true on the wire.
 
-**Known issue for `docs/known-issues.md` (found here, in another kit):**
-
-```markdown
-### O20. Leaderboards' `BoardRefreshed` is not reachable through its api
-
-`Leaderboards`' server part publishes `api.signals` as a plain table that is filled in `init`; the
-framework copies plain api tables before `init`, so `StudWork.use(Leaderboards).signals.BoardRefreshed`
-is nil. Quests' `leaderboardRank` source falls back to re-reading the rank every
-`sourcePollSeconds` for players with an active objective on it. Fix: the SignalTable proxy the other
-kits use.
-```
-
-(The fix belongs to the Leaderboards kit, outside this round's rows.)
+(Leaderboards' unreachable `BoardRefreshed`, first noted here as O20, is fixed on the branch: see F1 perf.)
 
 Behaviour the page leaves open, decided in the code (for the decisions entry):
 
@@ -540,8 +553,9 @@ Behaviour the page leaves open, decided in the code (for the decisions entry):
 - When an event window ends with its quest complete and unclaimed, the entry moves to `waiting` and
   the window stays consumed (`prog.s = 2`), so a server still inside the same window can't reopen it.
 - `pin(player, id, false)` for a quest that isn't pinned succeeds (nothing to do).
-- A built-in source whose module signal is unreachable (O20) is polled like a registered source
-  without `changed`.
+- A built-in source is re-read only on its module's signal (the page names no poll for them); if a
+  module doesn't expose the signal, Quests logs a warning at start and reads that source on load and
+  rebuild only (F1 perf).
 
 ### C Goals
 
@@ -626,3 +640,29 @@ No shared file changed. Edits outside my files: none. Notes for the orchestrator
 - **Checks left for Studio (667x375):** the board modal fit with 3 rows and a roll chip, the tracker
   and button stacking in the `right` slot with other widgets, gamepad selection on open, B closing,
   the Odds screen drawing over the board.
+
+### F1 perf
+
+Applied on `feature/v1.8-quests-perf`: `Quests/server/init.luau`, `tests/QuestsProgress.spec.luau`
+and `tests/QuestsSources.spec.luau`, plus the framework and Leaderboards files listed at the top.
+
+- **Cadence:** with `replicateSeconds` R > 1 each player's `extra.prog` sends sit on its own grid
+  (phase `userId % ceil(R)`, step R), so sends spread over the ticks instead of landing on one;
+  two sends to one player are always at least R apart, and R <= 1 behaves as before. The prog map is
+  frozen, so (with the framework change) only the arrays that changed are copied and diffed.
+  `progress` checks its player argument only when it isn't a loaded player (no pcall per call).
+- **Leaderboards:** `BoardRefreshed` now reaches Quests, which re-reads `leaderboardRank` on it. The
+  poll fallback for built-in sources is gone (the page names none); the known-issue text first
+  written as O20 in the B section is dropped.
+- **Bench (`tools/bench 5 KITS-ALL KITS-QUESTS`, the other round running): budget not met.** Default
+  config (R = 1): KITS-ALL 0.870 / 0.873 / 0.930, KITS-QUESTS 2.347 / 2.325 / 2.235 (ratio about
+  2.5). With R = 1 every player sends every tick and, in this variant, all 10 quests change every
+  tick, so staggering and identity reuse can't remove any of the 500 changed arrays per tick. The
+  framework copy and diff of those arrays plus the `Progressed` fires are about 0.9 ms; the floor
+  without any sends is about KITS-ALL + 0.45 ms (progress 0.15, Goals' onTick 0.13, folds 0.09 per
+  tick, measured with temporary os.clock totals). Measured, not committed, with the bench's
+  `replicateSeconds` raised: R = 2: 0.833 / 1.720 (2.07x); R = 3: 0.913 / 1.638 (1.79x);
+  R = 5: 0.928 / 1.459 (1.57x). So no cadence reaches 1.2x in this worst case: the remaining cost is
+  Goals (outside F1's files), the framework tx per fold and the per-call progress work. In a game where
+  a progress call moves one or two quests, the frozen map now sends only those arrays.
+
