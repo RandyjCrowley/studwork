@@ -73,7 +73,7 @@ Rewards use `kind = "currency"` with `amount` and `currency`, `"item"` with `ite
 
 The optional live JSON value is `{ definitions = { ... }, disabled = { "promotion_id" } }`. A cached server snapshot adds definitions or disables base definitions. Refreshes run no more often than `refreshSeconds`; failures retain the last good snapshot, and malformed entries are skipped with a generic warning. No player-specific fetch occurs. The server uses `ctx.configValues.snapshot()`, which yields a ConfigSnapshot supporting `GetValue`, `Refresh`, `UpdateAvailable` and `Outdated`. The full merged catalog, disabled list, strings and arrays are bounded; live payloads are limited to 90,000 characters or an equivalently bounded validated structure. Fetch and refresh are single-flight. A malformed whole payload retains the last good catalog; a valid empty catalog is a real update. Catalog replacement is atomic. A definition changed while a redemption yields must be retried, rather than silently granting its replacement.
 
-Server API: `redeem(player, raw) -> result` (yields), `define(definition)`, `disable(id)`, `uses(id)` (yields; uncapped returns nil and `uncapped`), `registerReward(kind, handler)`, `registerRequirement(kind, predicate)`, and `signals.Redeemed(player, id)`. A reward handler receives `(tx, player, reward)` and must return true without yielding or causing external effects. It writes through declared dependencies' transaction APIs. A false result or error cancels the entire grant. Console commands are `codes list`, `codes add` (test only), and `codes inspect <id>`.
+Server API: `redeem(player, raw) -> string` (yields; returns the preset directly, such as `"ok"` or `"expired"`, rather than a result table), `define(definition)`, `disable(id)`, `uses(id)` (yields; uncapped returns nil and `uncapped`), `registerReward(kind, handler)`, `registerRequirement(kind, predicate)`, and `signals.Redeemed(player, id)`. A reward handler receives `(tx, player, reward)` and must return true without yielding or causing external effects. It writes through declared dependencies' transaction APIs. A false result or error cancels the entire grant. Console commands are `codes list`, `codes add` (test only), and `codes inspect <id>`.
 
 Client API: `open()` opens the Codes screen; `redeem(raw)` submits. Outcomes are localized presets: `ok`, `invalid`, `expired`, `not_yet`, `already_used`, `limit_reached`, `not_eligible`, and `try_later`. The input is not echoed in results, console inspection, warnings or analytics. Console output contains IDs and safe metadata only. Hashes are pseudonyms, not secret storage, and may be guessed from a dictionary. The screen provides the existing odds view for free roll rewards. Only roll-source IDs are sent as disclosure metadata, including live and server-only promotions; code text and promotion definitions remain on the server.
 
@@ -97,7 +97,20 @@ Promotions must follow [Roblox's virtual reward rules](https://en.help.roblox.co
 
 `config.Settings` defaults: `flag = nil`, `builtins = {}`, `schema = {}`, `debounceSeconds = 0.5`, `saveDebounceSeconds = 2`, `maxSettings = 128`, `maxBatch = 32`, `rate = { rate = 4, burst = 8 }`, `audio = { musicGroup = "CoreMusic", effectsGroup = "CoreEffects" }`.
 
-A definition contains `id`, `type` (`toggle`, `slider`, `choice`), `default`, `category`, `labelKey`, optional `descriptionKey`, and `scope` (`client` or `saved`). Sliders require `min`, `max`, `step`; choices require a finite list of strings. An optional client `apply(value)` hook applies game effects. Saved definitions must also be registered on the server; a client cannot invent saved schema. Server registration freezes before the first player loads. Server `set` rejects client-scoped settings. IDs are up to 32 letters, digits or underscores.
+A definition contains `id`, `type` (`toggle`, `slider`, `choice`), `default`, `category`, `labelKey`, optional `descriptionKey`, and `scope` (`client` or `saved`). Sliders require `min`, `max`, `step`; choices require the `choices` field containing a finite list of strings. For example:
+
+```lua
+schema = {
+    { id = "cameraMode", type = "choice", default = "game.cameraNear",
+      choices = { "game.cameraNear", "game.cameraFar" }, category = "gameplay",
+      labelKey = "game.cameraMode", scope = "saved" },
+},
+-- In GameConfig.strings:
+-- ["game.cameraMode"] = "Camera distance",
+-- ["game.cameraNear"] = "Near", ["game.cameraFar"] = "Far",
+```
+
+ An optional client `apply(value)` hook applies game effects. Saved definitions must also be registered on the server; a client cannot invent saved schema. Server registration freezes before the first player loads. Server `set` rejects client-scoped settings. IDs are up to 32 letters, digits or underscores.
 
 | Built-in ID | Default | Scope |
 |---|---|---|
@@ -154,3 +167,33 @@ Level 1 lists the modules. Level 2 changes config, schema and flags. Level 3 rep
 ## Offline and published checks
 
 Specs use fake services. Multi-server simulations cover duplicate submissions, rejoin, a three-server cap, ambiguous saves, lockout, live catalog changes and owner-only settings. Real ConfigService propagation, shared-store throttling under production load, device accessibility preferences and audible group mixing require a published test experience. Do not claim those checks from in-memory tests.
+
+## Adding the kit to an existing scaffold
+
+After adding module references, update the generated game's `Boot.spec.luau` expected-module list. A strict game config containing heterogeneous code definitions can annotate the catalog as a list:
+
+```lua
+local definitions: { any } = {
+    { id = "welcome", code = "WELCOME", maxUses = 100, rewards = { { kind = "currency", amount = 10 } } },
+    { id = "ended", code = "ENDED", expiresAt = 1, rewards = { { kind = "currency", amount = 10 } } },
+}
+```
+
+Validate this list through the normal module config; the annotation does not bypass runtime validation. Promotion currency must not be listed as paid in `GameConfig.compliance.paidCurrencies`.
+
+Keep live config disabled in service-free offline boot specs. Enable it explicitly in a fake-backed focused harness test:
+
+```lua
+local fake = StudWork.test.fakes.configService({ values = {
+    player_codes = { definitions = {
+        { id = "liveWelcome", code = "LIVEWELCOME", rewards = { { kind = "currency", amount = 5 } } },
+    }, disabled = {} },
+} })
+local h = StudWork.test.harness({
+    modules = { Economy, Codes },
+    services = { ConfigService = fake },
+    config = { Codes = { live = { enabled = true } } },
+})
+```
+
+Public project scaffolds require a released `vX.Y.Z` pin. For an unreleased local evaluation, create the scaffold from an existing release, then move only the throwaway project's submodule pin to the candidate commit. Expect pin lint to refuse that development pin; do not suppress the guardrail or treat this as a released game. Release-pinned tooling validation is a separate check.
