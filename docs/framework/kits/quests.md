@@ -414,8 +414,9 @@ nested one, which would discard the caller's tx. So:
     module and `ctx.depsTx`; an error discards the whole claim (nothing granted, nothing recorded,
     `claim` returns `(false, "reward_failed")`). A second registration errors.
 - **signals** **(contract)**, fired after the commit:
-  - `Progressed(player, questId, values: { number })`: at most once per quest per player per
-    `replicateSeconds` (coalesced; not once per `progress` call);
+  - `Progressed(player, questIds: { string })`: once per live-values send to that player (at most once
+    per `replicateSeconds`; not once per `progress` call), with the quests whose live values moved
+    since the last send; read the values with `state(player, questId).values`;
   - `Completed(player, questId)`: once per completion (per period for daily/weekly/repeatable/event);
   - `Claimed(player, questId, rewards: { Reward })`: once per claim;
   - `Rotated(player, kind: "daily" | "weekly", periodId: number)`: after a new set is dealt.
@@ -514,7 +515,10 @@ objective) }` over the active quests (rebuilt on deal, claim, reroll, grant and 
   pending progress in one tx per player on the next tick (at most one tx per player per tick), so a
   completion is pending for at most about a second: the save has it as soon as the framework next
   saves, and `Completed` (and `autoClaim`, in its own claim tx right after) follow that commit.
-- The live values go to the client through `extra.prog` at most every `replicateSeconds`.
+- The live values go to the client through `extra.progIds` / `extra.prog` at most every
+  `replicateSeconds`. A counter increment that can't complete an objective only adds to a per-key
+  total in memory (one table write per `progress` call, whatever the number of quests on the key);
+  it is spread over the quests before anything reads them.
 - **What a crash loses:** at most `foldSeconds` of non-completing increments, like the rest of the
   session since the last autosave. Never a completion that was committed, never a claim.
 - Value sources are re-read only for players with an active objective on that source, on the
@@ -567,17 +571,21 @@ Section `quests`, version 1, **not replicated** (`replicate = false`; the client
   rewards are not sent: the client reads them from the module's config, which it already has.
   `list` rows have no `endsAt`; the client takes an event quest's end from the framework's
   replicated `activeEvents`.
-- `extra.prog` **(contract)**: `{ [questId] = { numbers } }`, the live values including pending
-  progress, coalesced to at most one send per `replicateSeconds`. Only quests that changed get a new
-  table (the others keep their identity), so the framework's diff touches one small array per
-  progressed quest.
+- `extra.progIds` **(contract)**: `{ questId }`, sorted: the quests `extra.prog` covers (the board's
+  active quests). Sent only when that set changes, so the framework reuses its copy.
+- `extra.prog` **(contract)**: a string, the live values including pending progress: per quest of
+  `progIds`, in order, its objective values joined by `,`, the quests joined by `;` (`"3;0,12;7"`;
+  whole numbers). Coalesced to at most one send per `replicateSeconds`; nothing is sent when nothing
+  moved. A string is copied and diffed as one value, where a table per quest costs a copy and a walk
+  per send. The client part decodes it (`State.prog(state) -> { [questId]: { number } }`).
 - `extra.questOdds` **(contract)**: `{ [tableId] = OddsDetail }`, the same for every player
   (`ctx.replicate.setAll`, once at start): `Rarity.getOddsDetail(tableId, nil, 1)` for every table a
   `roll` reward names. Empty when no quest has a roll reward.
-- While the flag is off `board` and `prog` are `{}`.
+- While the flag is off `board` and `progIds` are `{}` and `prog` is `""`.
 
-So 50 players with 10 active quests progressed every tick cost: one table add per `progress` call, at
-most one `extra.prog` send per player per second, and one fold tx per player per `foldSeconds`.
+So 50 players with 10 active quests progressed every tick cost: one table write per `progress` call,
+at most one `extra.prog` string per player per `replicateSeconds`, and one fold tx per player per
+`foldSeconds`.
 
 ## Client part and UI
 
@@ -713,9 +721,13 @@ more than 20 goals. A goal whose `funnel` step isn't in `GameConfig.analytics.fu
 - Checks are evaluated on the signals that can change them (Quests `Completed`/`Claimed`/
   `Progressed`, Economy `CurrencyChanged`, Rebirth `Rebirthed`, Streak `StreakAdvanced`, Inventory
   `ItemAdded`/`ItemRemoved`, a registered source's `changed`), on load, and by polling for registered
-  sources without a signal, for not-done goals only. A signal only marks the player dirty; dirty
-  players are checked on Goals' next 1-second tick, at most once per player per tick (so an income
-  tick's `CurrencyChanged` costs a flag, not a check). Each change is one `ctx.data.update`.
+  sources without a signal, for not-done goals only. A signal marks the player dirty only when it can
+  change one of the player's not-done goals: `Completed`/`Claimed` for a goal on that quest,
+  `Progressed` for an objective goal on a quest that moved, `CurrencyChanged` when the new balance
+  reaches an open currency goal's `atLeast`, the others for a goal on their source (past the chain,
+  every signal marks the player for the `setNext` provider). Dirty players are checked on Goals' next
+  1-second tick, at most once per player per tick (so an income tick's `CurrencyChanged` costs a
+  lookup, not a check). Each change is one `ctx.data.update`.
 - **Returning players don't get a tutorial.** A `goals` section is new when its `v` is 0 (the
   default). On that first load, a player with `ctx.framework.sessions(player) > 1` (they played
   before the game added Goals) starts finished: `fin = true`, no funnel steps, no `ChainDone`; only

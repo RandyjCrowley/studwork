@@ -5,9 +5,14 @@ another v1.8.0 kit in the same repo). The integrator applies each section after 
 then deletes this file. Builders append under **Builder notes** at the end, never above it.
 
 Framework files touched (builders list any here, with why):
-- None so far. (F1's `ctx.replicate.set` frozen-subtree reuse in `packages/framework/server/Replication/`
-  was reverted by the orchestrator once perf2's flat wire shape made Quests independent of it; it is a
-  framework follow-up, see known issues "Quests tick cost".)
+- `packages/framework/server/init.luau` (wire): `rt.gameConfigPublic` gains `analytics =
+  Freeze.freezeCopy(gameConfig.analytics or {})` (additive), so `ctx.gameConfig.analytics.funnel` is
+  readable by modules. No public surface exposed `GameConfig.analytics` before (`ctx.analytics` is the
+  logging api only), and Goals needs the list to warn about funnel steps it would never log. Spec:
+  `packages/framework/test/Boot.spec.luau` ("ctx.gameConfig ... analytics" assertion; fails without it).
+- Reverted: F1's `ctx.replicate.set` frozen-subtree reuse in `packages/framework/server/Replication/`
+  (the orchestrator reverted it once perf2's flat wire shape made Quests independent of it; a framework
+  follow-up, see known issue O21).
 
 Other kits touched (F1 perf, with the orchestrator's brief): `packages/kits/engagement/Leaderboards/server/init.luau`
 (one line: `signals` is `setmetatable({}, {})`) and `packages/kits/engagement/tests/Leaderboards.spec.luau`
@@ -801,3 +806,15 @@ specs in `tests/QuestsClient*`, `tests/QuestsUiFit.spec.luau`, `Goals/client/Res
   sounds or a Studio-side asset), not something this kit sets. Known-issues text: "At join Studio logs
   `ContentId: rbxassetid://203785492 failed due to: Asset type does not match requested type` six times; the id is not
   set by StudWork or the quests kit and is harmless."
+
+### wire
+- **Done (supersedes the docs2 items 1 and 3):** `Goals/server` `wireTarget` sends
+  `Validate.toArray(t.position)` (named positions reach the wire as arrays; also for `setNext` answers
+  through `wireTarget`); Goals `start` logs `ctx.log.warn("[Goals] <warning>")` for each
+  `Validate.warnings(chain, ctx.gameConfig.analytics.funnel)`. Specs: `tests/GoalsWire.spec.luau` (3 of 4
+  fail without the change) and the Boot.spec assertion. The framework file touched is listed at the top.
+- **Not a server wire item:** `def.fallback` is read by the client from its config, not sent by the server;
+  the client `Resolve.vec` fix (docs2 item 2) stays with the client builder.
+- **Page text applied** (perf2's Replication / signals / Goals replacements) and checked against
+  `Quests/server/init.luau` (`progIds`, `prog`, `Progressed(player, questIds)`) and `Goals/server/init.luau`
+  (`onProgressed`, `wantOf`). The "Framework change needed for the funnel warning" bullet in docs2 is now done.

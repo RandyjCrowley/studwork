@@ -94,7 +94,8 @@ local function wireTarget(t: any): GoalTypes.Target?
 	elseif type(t.picker) == "string" and t.picker ~= "" then
 		return { picker = t.picker }
 	elseif Validate.position(t.position) then
-		return { position = { t.position[1], t.position[2], t.position[3] } }
+		-- named {x, y, z} positions are valid in a chain; the wire always carries an array
+		return { position = Validate.toArray(t.position) }
 	end
 	return nil
 end
@@ -1058,6 +1059,11 @@ function Server.new(): any
 			error("[Goals] invalid config.Goals:\n  - " .. table.concat(errors, "\n  - "), 0)
 		end
 		useChain(table.clone(cfg.chain), cfg.chainVersion)
+		-- a goal's funnel step the game's analytics.funnel doesn't list would never be logged
+		local analyticsCfg = ctx.gameConfig.analytics
+		for _, warning in Validate.warnings(chain, if analyticsCfg ~= nil then analyticsCfg.funnel else nil) do
+			ctx.log.warn(`[Goals] {warning}`)
+		end
 
 		enabled = enabledMap()
 		for moduleName, names in DIRTY_SIGNALS do
