@@ -66,7 +66,9 @@ Server.RECORD_ACTIONS = table.freeze({
 local STATUSES = { ok = true, pending = true, failed = true, refused = true }
 local APPLIED = { done = true, sent = true, banned = true, pending = true }
 
-type Act = { kind: string, by: any, userId: number, player: any?, remote: boolean? }
+-- counted: Admin already counted this staff request through Admin.allow (its Fetch of the Audit
+-- tab, design §11): permit checks the permission only, so one click counts once
+type Act = { kind: string, by: any, userId: number, player: any?, remote: boolean?, counted: boolean? }
 
 function Server.new(opts: any?): any
 	local o = opts or {}
@@ -226,6 +228,9 @@ function Server.new(opts: any?): any
 			details = fields.details,
 			status = fields.status or "ok",
 			note = fields.note,
+			-- (Admin's grant through the audit sink) the amount and currency granted
+			amount = fields.amount,
+			currency = fields.currency,
 		}
 		audit.add(entry)
 		local frozen = table.freeze(table.clone(entry))
@@ -292,6 +297,10 @@ function Server.new(opts: any?): any
 		if act.remote then
 			return true, nil -- checked by the sending server (a punish delivered later)
 		end
+		if adminOn() and act.counted then
+			local ok, yes = pcall(ctx.deps[Admin].can, act.player, perm)
+			return ok and yes == true, if ok and yes == true then nil else "no_permission"
+		end
 		if adminOn() then
 			local ok, allowed, reason = pcall(ctx.deps[Admin].allow, act.player, perm)
 			if ok and allowed == true then
@@ -321,12 +330,22 @@ function Server.new(opts: any?): any
 		if act.kind ~= "staff" or act.remote then
 			return true, nil
 		end
-		-- Addendum E: in Studio everyone is staff with studioRole, so the rank rule is skipped there
-		if ctx.isStudio then
-			return true, nil
-		end
 		if uid == act.userId then
 			return false, "outranked"
+		end
+		-- Addendum E: in Studio everyone is staff with studioRole, so the rank rule is skipped for a
+		-- target whose role comes only from studioRole (Admin.studioRoleOnly); a target with a
+		-- ServerConfig users entry still uses the rank rule. Admin off: ServerConfig.Moderation.admins
+		-- targets stay outranked (below).
+		if ctx.isStudio and adminOn() then
+			local fn = ctx.deps[Admin].studioRoleOnly
+			if type(fn) ~= "function" then
+				return true, nil
+			end
+			local okOnly, only = pcall(fn, uid)
+			if okOnly and only == true then
+				return true, nil
+			end
 		end
 		if adminOn() then
 			local A = ctx.deps[Admin]

@@ -9,13 +9,14 @@
 	non-staff player has no `staff` key at all.
 
 	config (GameConfig.config.Admin): flag, roles, studioRole, groupCacheSeconds,
-	groupLookupsPerMinute, groupRetrySeconds, limits, panel, grant, announce,
+	groupLookupsPerMinute, groupRetrySeconds, refusedAuditSeconds, limits, panel, grant, announce,
 	shutdown (the page's table). `roles` is checked by the server part at init (rank 1..1000,
 	permissions, maxBanSeconds, maxMuteSeconds, label).
 	ServerConfig.Admin (server-only): users = { [userId] = role }, groups = { { groupId, roles = {
 	{ roleId?, minRank?, role } } } }.
 
-	optional: Economy (only the built-in grant action). Admin never names Moderation or Reports:
+	optional: Economy (only the built-in grant action), TextFilter (Addendum F: free panel text,
+	announcements, through TextFilter "public"). Admin never names Moderation or Reports:
 	they register their actions, tabs and the audit sink through Admin's extensions in init.
 ]]
 
@@ -23,6 +24,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StudWork = require(ReplicatedStorage:WaitForChild("Framework"))
 local Economy =
 	require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("Economy"):WaitForChild("module"))
+local TextFilter =
+	require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("TextFilter"):WaitForChild("module"))
 
 -- The arguments a panel action receives (every one a request from a client: `run` re-validates).
 export type ActionArgs = {
@@ -124,6 +127,10 @@ export type API = {
 	-- (design §12) the role's caps; {} for non-staff (owner/admin: none)
 	limitsOf: (staff: Player) -> { maxBanSeconds: number?, maxMuteSeconds: number? },
 	rankOfUserId: (userId: number) -> (boolean, number),
+	-- (added by the integration builder, design §12) true in Studio when the user's role comes only
+	-- from studioRole (no ServerConfig.Admin.users entry): Admin and Moderation skip the rank rule
+	-- for such a target (self-actions are still refused). Never yields.
+	studioRoleOnly: (userId: number) -> boolean,
 	onlineStaff: () -> { Player },
 	signals: { StaffJoined: any },
 }
@@ -137,8 +144,8 @@ export type Extensions = {
 	onStaffMove: (fn: (staff: Player, target: Player, kind: "to" | "bring") -> ()) -> (),
 	registerAuditSink: (fn: (entry: AuditRecord) -> ()) -> (),
 	-- (added by the Admin builder) the "public" text filter Admin runs free panel text through
-	-- (announcements, an action's `freeText`). Admin depends only on Economy, so a module that has
-	-- TextFilter (Moderation) registers it; without one, free text is refused ("no_filter").
+	-- (announcements, an action's `freeText`). With TextFilter enabled Admin filters with it
+	-- (Addendum F); a registered filter overrides that. Neither: free text is refused ("no_filter").
 	-- fn returns (true, the broadcast string) or (false, reason).
 	registerTextFilter: (fn: (author: Player, text: string) -> (boolean, string?)) -> (),
 }
@@ -163,7 +170,7 @@ return StudWork.defineModule({
 	version = "1.0.0",
 	framework = "^1.7.0",
 	description = "Staff roles, permissions and the staff panel (moderation kit)",
-	optional = { Economy },
+	optional = { Economy, TextFilter },
 	config = {
 		schema = {
 			flag = "string?",
@@ -172,6 +179,7 @@ return StudWork.defineModule({
 			groupCacheSeconds = "number(0..)",
 			groupLookupsPerMinute = "integer(1..)",
 			groupRetrySeconds = "number(1..)",
+			refusedAuditSeconds = "number(0..)",
 			limits = { actionsPerMinute = "integer(1..)", bansPerHour = "integer(1..)" },
 			panel = { playerListMax = "integer(1..200)" },
 			grant = { max = "integer(1..)", currencies = "{string}" },
@@ -228,6 +236,9 @@ return StudWork.defineModule({
 			groupCacheSeconds = 600,
 			groupLookupsPerMinute = 60,
 			groupRetrySeconds = 60,
+			-- a refused staff request is audited at most once per (staff, action) per this many seconds
+			-- (Addendum E; Moderation's audit.refusedEverySeconds for its own refusals)
+			refusedAuditSeconds = 3600,
 			limits = { actionsPerMinute = 30, bansPerHour = 20 },
 			panel = { playerListMax = 50 },
 			grant = { max = 10000, currencies = {} }, -- currencies {} = Economy's primary currency only
@@ -322,6 +333,7 @@ return StudWork.defineModule({
 			["Admin.result.too_long_for_role"] = "That's longer than your role allows",
 			["Admin.result.unavailable"] = "Not available here",
 			["Admin.result.no_filter"] = "Typed text needs the text filter; pick a preset",
+			["Admin.result.claimed"] = "Someone else already claimed that",
 		}
 		local roles = if type(config) == "table" then config.roles else nil
 		if type(roles) == "table" then

@@ -37,6 +37,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Check = require(script.Check)
 local Economy =
 	require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("Economy"):WaitForChild("module"))
+local TextFilter =
+	require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("TextFilter"):WaitForChild("module"))
 
 local Server = {}
 
@@ -472,6 +474,17 @@ function Server.new(): any
 		return true, if def ~= nil then def.rank else 0
 	end
 
+	-- (design §12) true in Studio when the user's role comes only from config.studioRole (no
+	-- ServerConfig.Admin.users entry): the rank rule is skipped for such a target. Never yields.
+	function api.studioRoleOnly(userId: number): boolean
+		if not ctx.isStudio or not isUserId(userId) then
+			return false
+		end
+		local sc = if type(ctx.serverConfig) == "table" then ctx.serverConfig else {}
+		local users = if type(sc.users) == "table" then sc.users else {}
+		return roleDef(users[userId]) == nil
+	end
+
 	function api.onlineStaff(): { any }
 		local out = {}
 		if not isOn() then
@@ -653,12 +666,13 @@ function Server.new(): any
 		local key = `{staff.UserId}:{actionId}`
 		local now = ctx.now()
 		local last = refusedAt[key]
-		if last ~= nil and now - last < HOUR then
+		if last ~= nil and now - last < ctx.config.refusedAuditSeconds then
 			return
 		end
 		refusedAt[key] = now
 		audit({
-			action = AUDIT_ACTION[actionId] or "custom",
+			-- a registered action is audited under its own id (Moderation's "ban", ...)
+			action = AUDIT_ACTION[actionId] or (if actionDefs[actionId] ~= nil then actionId else "custom"),
 			by = staff.UserId,
 			byKind = "staff",
 			target = if isUserId(targetUserId) then targetUserId else nil,
@@ -1038,6 +1052,7 @@ function Server.new(): any
 			staff.ReplicationFocus = nil
 		end)
 		fire(staff, "Spectate", nil)
+		audit(staffRecord(staff, "spectate", { note = "Admin.action.stopSpectate" }))
 		return true, "done"
 	end
 
@@ -1117,6 +1132,7 @@ function Server.new(): any
 			return false, "not_found"
 		end
 		sendRows(staff, "data", 1, dataRows(target))
+		audit(staffRecord(staff, "custom", { target = targetUserId, note = "Admin.action.dataView" }))
 		return true, "done"
 	end
 
@@ -1242,12 +1258,13 @@ function Server.new(): any
 
 	-- self and equal/higher rank are refused; an unknown rank fails closed
 	local function rankAllows(staff: any, targetUserId: number): (boolean, string?)
-		-- (design §12) Studio: everyone is staff (studioRole), so the rank rule is skipped there
-		if ctx.isStudio then
-			return true, nil
-		end
 		if targetUserId == staff.UserId then
 			return false, "outranked"
+		end
+		-- (design §12) Studio: everyone is staff (studioRole), so the rank rule is skipped for a
+		-- target whose role comes only from studioRole; a ServerConfig users entry still counts
+		if api.studioRoleOnly(targetUserId) then
+			return true, nil
 		end
 		local ok, rank = api.rankOfUserId(targetUserId)
 		if not ok then
@@ -1259,9 +1276,22 @@ function Server.new(): any
 		return true, nil
 	end
 
-	-- free text through the registered "public" filter; only the broadcast string goes on
+	-- TextFilter "public" (Addendum F): (true, broadcast string) or (false, reason)
+	local function textFilterPublic(author: any, raw: string): (boolean, string?)
+		local ok, r = ctx.deps[TextFilter].filter(author, raw, "public")
+		if ok == true and type(r) == "table" and type(r.public) == "string" then
+			return true, r.public
+		end
+		return false, if r == "rate_limited" then "rate_limited" else "failed"
+	end
+
+	-- free text through the registered "public" filter (an override), else TextFilter when it is
+	-- enabled (Addendum F); only the broadcast string goes on
 	local function filtered(staff: any, raw: string): (string?, string?)
 		local filter = textFilter
+		if filter == nil and ctx.isEnabled(TextFilter) then
+			filter = textFilterPublic
+		end
 		if filter == nil then
 			return nil, "no_filter"
 		end
@@ -1372,11 +1402,11 @@ function Server.new(): any
 			reply(player, false, "invalid")
 			return
 		end
+		-- (Addendum E) a refused staff request is audited (throttled per staff and action); a
+		-- registered action refused here never reaches its module, so Admin audits it too
 		local function refuse(reason: any)
 			reply(player, false, reason)
-			if builtins[def.id] == def then
-				auditRefused(player, def.id, targetUserId, reason)
-			end
+			auditRefused(player, def.id, targetUserId, reason)
 		end
 		-- (design §11) a built-in action counts the per-staff limits here (allow, once); a registered
 		-- action checks only the permission: its run calls the module API with by = staff, whose
