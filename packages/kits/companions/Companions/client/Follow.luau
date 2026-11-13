@@ -162,8 +162,17 @@ function Follow.start(ctx: any, injected: any?)
 			stats.culled = #candidates - #selected
 			local keep = {}
 			for _, candidate in selected do
+				keep[candidate.key] = true
+			end
+			-- Retire the prior selection before allocating any replacement geometry.
+			for key, entry in entries do
+				if not keep[key] then
+					destroy(entry)
+					entries[key] = nil
+				end
+			end
+			for _, candidate in selected do
 				local key = candidate.key
-				keep[key] = true
 				local def = items[candidate.copy.itemId]
 				local assets = Storage:FindFirstChild(config.assetsFolderName)
 				local template = if assets and def.model then assets:FindFirstChild(def.model) else nil
@@ -236,12 +245,6 @@ function Follow.start(ctx: any, injected: any?)
 					entries[key] = entry
 				end
 				entry.candidate = candidate
-			end
-			for key, entry in entries do
-				if not keep[key] then
-					destroy(entry)
-					entries[key] = nil
-				end
 			end
 		end
 		stats.drawn, stats.parts, stats.estimatedTriangles, stats.unknownMeshParts = 0, 0, 0, 0

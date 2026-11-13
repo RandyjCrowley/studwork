@@ -58,6 +58,7 @@ local function runtime()
 	local heartbeat: any
 	local state: any = { modules = { Companions = { extra = { enabled = true, roster = {} } } } }
 	local clones, destroyed, rays = 0, 0, 0
+	local live, peak = 0, 0
 	local tracks = { plays = 0, stops = 0, destroys = 0, ancestryFailures = 0 }
 	local effectNodes: { any } = {}
 	local scans = 0
@@ -105,6 +106,8 @@ local function runtime()
 	local visuals: any = {}
 	function visuals.placeholder()
 		clones += 1
+		live += 1
+		peak = math.max(peak, live)
 		local pivot = frame(vector(0, 0, 0))
 		local model: any = {
 			Parent = nil,
@@ -152,6 +155,7 @@ local function runtime()
 		end
 		function model:Destroy()
 			destroyed += 1
+			live -= 1
 			self.Parent = nil
 		end
 		function model:GetPivot()
@@ -257,6 +261,20 @@ local function runtime()
 		counts = function()
 			return clones, destroyed, rays
 		end,
+		copies = function(prefix: string)
+			local roster = {}
+			for owner = 1, 10 do
+				local equipped = {}
+				for slot = 1, 3 do
+					table.insert(equipped, { uid = prefix .. tostring(slot), itemId = "walker" })
+				end
+				roster[tostring(owner)] = { userId = owner, equipped = equipped }
+			end
+			state.modules.Companions.extra.roster = roster
+		end,
+		budget = function()
+			return live, peak
+		end,
 		tracks = tracks,
 		effects = function()
 			return effectNodes
@@ -348,5 +366,22 @@ describe("Companion renderer lifecycle", function()
 		expect(Follow.api.debugStats().drawn).toBe(0)
 		expect(run.tracks.destroys).toBe(4)
 		Follow.api.setLowDetail(false)
+	end)
+	it("retires a full old selection before allocating its thirty replacements", function()
+		local run = runtime()
+		run.copies("a")
+		run.tick(0.25)
+		local live, peak = run.budget()
+		expect(live).toBe(30)
+		expect(peak).toBe(30)
+		run.copies("b")
+		run.tick(0.25)
+		live, peak = run.budget()
+		expect(live).toBe(30)
+		expect(peak).toBe(30)
+		run.enabled(false)
+		run.tick(0.25)
+		live, peak = run.budget()
+		expect(live).toBe(0)
 	end)
 end)

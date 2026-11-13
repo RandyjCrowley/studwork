@@ -115,3 +115,56 @@ describe("Companion visual safety", function()
 		external:Destroy()
 	end)
 end)
+
+describe("Companion custom part pivots", function()
+	it("grounds translated and rotated part boxes at their actual bottom", function()
+		for _, relative in
+			{
+				{
+					Position = { X = 0, Y = -5, Z = 0 },
+					RightVector = { Y = 0 },
+					UpVector = { Y = 1 },
+					LookVector = {
+						Y = 0,
+					},
+				},
+				{
+					Position = { X = -5, Y = 0, Z = 0 },
+					RightVector = { Y = -1 },
+					UpVector = { Y = 0 },
+					LookVector = {
+						Y = 0,
+					},
+				},
+			}
+		do
+			local part: any = { CFrame = {}, Size = { X = 2, Y = 4, Z = 6 } }
+			function part:IsA(name: string)
+				return name == "BasePart"
+			end
+			function part:GetPivot()
+				return {
+					ToObjectSpace = function(_self: any, _frame: any)
+						return relative
+					end,
+				}
+			end
+			local center, height = Visuals.bounds(part)
+			local pivotY = 10 - center + height / 2
+			local bottom = math.huge
+			for _, x in { -1, 1 } do
+				for _, y in { -1, 1 } do
+					for _, z in { -1, 1 } do
+						local cornerY = pivotY
+							+ relative.Position.Y
+							+ x * part.Size.X / 2 * relative.RightVector.Y
+							+ y * part.Size.Y / 2 * relative.UpVector.Y
+							+ z * part.Size.Z / 2 * relative.LookVector.Y
+						bottom = math.min(bottom, cornerY)
+					end
+				end
+			end
+			expect(bottom).toBe(10)
+		end
+	end)
+end)

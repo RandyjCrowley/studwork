@@ -31,8 +31,13 @@ function Decorators.sanitize(root: Instance): boolean
 			node.CanQuery = false
 			node.CanTouch = false
 		elseif node:IsA("Beam") or node:IsA("Trail") then
-			(node :: any).Attachment0 = nil
-			(node :: any).Attachment1 = nil
+			local a, b = node.Attachment0, node.Attachment1
+			if a and a ~= root and not a:IsDescendantOf(root) then
+				(node :: any).Attachment0 = nil
+			end
+			if b and b ~= root and not b:IsDescendantOf(root) then
+				(node :: any).Attachment1 = nil
+			end
 		elseif node:IsA("Highlight") or node:IsA("BillboardGui") or node:IsA("SurfaceGui") then
 			local adornee = node.Adornee
 			if adornee and adornee ~= root and not adornee:IsDescendantOf(root) then
@@ -51,8 +56,13 @@ function Decorators.place(visual: any, surface: CFrame, frames: any?): (number, 
 		visual:PivotTo(surface * constructor.new(-offset.X, size.Y / 2 - offset.Y, -offset.Z))
 		return size.Y, visual.PrimaryPart or visual:FindFirstChildWhichIsA("BasePart", true)
 	end
-	visual:PivotTo(surface * constructor.new(0, visual.Size.Y / 2, 0))
-	return visual.Size.Y, visual
+	local relative = visual:GetPivot():ToObjectSpace(visual.CFrame)
+	local offset = relative.Position
+	local height = math.abs(relative.RightVector.Y) * visual.Size.X
+		+ math.abs(relative.UpVector.Y) * visual.Size.Y
+		+ math.abs(relative.LookVector.Y) * visual.Size.Z
+	visual:PivotTo(surface * constructor.new(-offset.X, height / 2 - offset.Y, -offset.Z))
+	return height, visual
 end
 function Decorators.new(dirty: () -> (), createPart: (() -> BasePart)?)
 	local records: { any } = {}
