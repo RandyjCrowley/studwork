@@ -134,6 +134,8 @@ function StoreBudget.new(opts: any): any
 
 	local orderedUsed: { [string]: { any } } = { list = {}, read = {}, write = {}, remove = {} }
 	local unitsUsed: { any } = {}
+	local held = 0
+	local tickets: { [any]: any } = setmetatable({}, { __mode = "k" }) :: any
 	local frameworkUnits: { any } = {}
 	local pending: { [string]: { [string]: number } } = {}
 	local known: { [string]: { [string]: number } } = {}
@@ -200,11 +202,66 @@ function StoreBudget.new(opts: any): any
 	end
 
 	function b.chargeUnits(moduleName: string, units: number): boolean
-		if moduleName ~= StoreBudget.FRAMEWORK and b.unitsUsed() + units > b.unitsCap() then
+		if moduleName ~= StoreBudget.FRAMEWORK and b.unitsUsed() + held + units > b.unitsCap() then
 			return false
 		end
 		b.recordUnits(moduleName, units)
 		return true
+	end
+
+	-- Private opaque tokens. Held units never age out; only spent entries use the rolling window.
+	function b.reserveUnits(moduleName: string, units: number): any
+		assert(
+			type(units) == "number" and units > 0 and units < math.huge and units % 1 == 0,
+			"memoryBudget.reserve: units must be a positive finite integer"
+		)
+		if b.unitsUsed() + held + units > b.unitsCap() then
+			return nil
+		end
+		local token = table.freeze({})
+		tickets[token] = { owner = moduleName, left = units, released = false }
+		held += units
+		return token
+	end
+	function b.reservationActive(token: any, moduleName: string): boolean
+		local t = tickets[token]
+		return t ~= nil and t.owner == moduleName and not t.released
+	end
+	function b.spendReservation(token: any, moduleName: string, units: number): any
+		local t = tickets[token]
+		if not b.reservationActive(token, moduleName) or t.left < units then
+			return nil
+		end
+		-- Grandfathered on cap drops: this is a conversion, NOT another admission.
+		t.left -= units
+		held -= units
+		local receipt = { at = now(), n = units }
+		table.insert(unitsUsed, receipt)
+		return receipt
+	end
+	function b.refundReservation(token: any, moduleName: string, receipt: any, units: number)
+		local t = tickets[token]
+		assert(
+			t ~= nil and t.owner == moduleName and units >= 0 and units <= receipt.n,
+			"invalid reservation refund"
+		)
+		receipt.n -= units
+		if not t.released then
+			t.left += units
+			held += units
+		end
+	end
+	function b.releaseReservation(token: any, moduleName: string)
+		local t = tickets[token]
+		assert(t ~= nil and t.owner == moduleName, "invalid memory reservation")
+		if not t.released then
+			held -= t.left
+			t.left = 0
+			t.released = true
+		end
+	end
+	function b.unitsHeld(): number
+		return held
 	end
 
 	-- memory --------------------------------------------------------------------

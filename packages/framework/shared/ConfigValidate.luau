@@ -28,6 +28,7 @@ ConfigValidate.TOP_LEVEL = table.freeze({
 	modules = true,
 	config = true,
 	items = true,
+	itemRenames = true,
 	products = true,
 	events = true,
 	theme = true,
@@ -341,6 +342,35 @@ function ConfigValidate.validate(order: { any }, gameConfig: any, extra: any?): 
 	local itemNs = ItemFields.collect(order, errors)
 	ItemFields.validateItems(gameConfig.items, itemNs, errors)
 	result.items = ItemFields.catalog(if type(gameConfig.items) == "table" then gameConfig.items else {})
+	local renames = gameConfig.itemRenames
+	if renames ~= nil then
+		if type(renames) ~= "table" then
+			table.insert(errors, "GameConfig.itemRenames must be a dictionary of item ids")
+		else
+			local declared = {}
+			for _, item in result.items do
+				declared[item.id] = true
+			end
+			for source, target in renames do
+				if type(source) ~= "string" or source == "" or type(target) ~= "string" or target == "" then
+					table.insert(
+						errors,
+						"GameConfig.itemRenames requires non-empty string source and target ids"
+					)
+				elseif
+					declared[source]
+					or not declared[target]
+					or source == target
+					or renames[target] ~= nil
+				then
+					table.insert(
+						errors,
+						`GameConfig.itemRenames: invalid mapping '{source}' -> '{target}' (declared source, unknown target, self, chain or cycle)`
+					)
+				end
+			end
+		end
+	end
 	result.theme = Theme.merge(order, gameConfig.theme, errors, configs, warnings)
 
 	-- (v1.7.0, §23) the framework-level keys: all optional, validated together with the rest

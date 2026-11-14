@@ -389,10 +389,26 @@ export type ShopConfig = {
 	passPrefetchTimeout: number?,
 }
 
+export type ItemRenames = { [string]: string }
+export type DataLoadInfo = { gameConfig: { gameId: string, items: { any }, itemRenames: ItemRenames } }
+export type ConsoleAuthorizer = (player: Player, command: string?) -> boolean?
+export type ConsoleOptions = { adminOnly: boolean? }
+export type ConsoleAPI = {
+	setAuthorizer: ((authorize: ConsoleAuthorizer) -> ())?,
+	register: (
+		command: string,
+		handler: (Player?, ...string) -> any,
+		help: string?,
+		options: ConsoleOptions?
+	) -> (),
+}
+export type DataDefinitionAdditions = { beforeSanitize: ((section: any, info: DataLoadInfo) -> any)? }
+export type FrameworkFactsAdditions = { isAdmin: ((player: Player) -> boolean)? }
 export type GameConfig = {
 	gameId: string, -- stable key: PlayerData.game[gameId], DataStore name suffix, remote scope
 	modules: { ModuleName }, -- optional modules to switch on (see ModuleName). {} = foundation only
 	items: { ItemDef }, -- {} when the Items module is off
+	itemRenames: ItemRenames?,
 	balance: BalanceConfig,
 	products: ProductsConfig,
 	events: EventsConfig,
@@ -455,6 +471,13 @@ export type FlagsAPI = {
 -- §23.3
 export type OrderedEntry = { key: string, value: number }
 export type OrderedStore = {
+	topWithTies: ((
+		count: number,
+		order: "desc" | "asc",
+		minValue: number?,
+		maxValue: number?,
+		maxRows: number?
+	) -> (boolean, any))?,
 	get: (key: string) -> (boolean, number?),
 	set: (key: string, value: number) -> (boolean, string?),
 	increment: (key: string, delta: number) -> (boolean, any),
@@ -538,7 +561,13 @@ export type TextAPI = {
 
 -- §23.10 / §23.11: the additions to the scoped ctx (the ModuleContext and ScopedData of
 -- module-api.md §5 are documented there; these are the fields v1.7.0 adds to them).
+export type MemoryReservation = { sortedMap: (name: string) -> SortedMapStore, release: () -> () }
+export type SharedStoreAPI = {
+	get: ((key: string) -> (boolean, any?))?,
+	update: (key: string, fn: (any) -> any) -> (boolean, any),
+}
 export type ScopedDataAdditions = {
+	memoryBudget: { reserve: (units: number) -> (MemoryReservation?, string?) }?,
 	ordered: (name: string) -> OrderedStore,
 	sortedMap: (name: string) -> SortedMapStore,
 	census: () -> CensusInfo?,
@@ -654,6 +683,7 @@ export type OddsDetail = {
 }
 
 export type RarityAPI = {
+	MAX_LUCK: number?, -- real server API always exposes its roll-math cap
 	roll: (tableId: string, player: Player, luck: number?, opts: RollOptions?) -> (ItemDef?, RollInfo),
 	getOdds: (tableId: string, luck: number?) -> { [string]: number }, -- itemId -> probability (sums to 1)
 	-- Everything a player needs to see before a paid roll: base odds, mutation odds, the final

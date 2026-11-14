@@ -261,6 +261,13 @@ function Data.new(opts: any): any
 		ownStores["PlayerData_" .. tostring(gameId) .. "_Studio"] = true
 	end
 
+	local loadInfo = Freeze.freezeCopy({
+		gameConfig = {
+			gameId = gameId,
+			items = if opts.gameConfig then opts.gameConfig.items or {} else {},
+			itemRenames = if opts.gameConfig then opts.gameConfig.itemRenames or {} else {},
+		},
+	})
 	local d = {}
 
 	local function changed(player: any)
@@ -313,6 +320,18 @@ function Data.new(opts: any): any
 						end
 					end
 				end
+			end
+			if spec.data.beforeSanitize then
+				local co = coroutine.create(spec.data.beforeSanitize)
+				local ok, out = coroutine.resume(co, section, loadInfo)
+				if coroutine.status(co) ~= "dead" then
+					coroutine.close(co)
+					return nil, `{spec.name} data.beforeSanitize must not yield`
+				end
+				if not ok or type(out) ~= "table" then
+					return nil, `{spec.name} data.beforeSanitize failed (table required): {tostring(out)}`
+				end
+				section = out
 			end
 			if spec.data.sanitize then
 				local ok, out = pcall(spec.data.sanitize, section)
@@ -569,6 +588,17 @@ function Data.new(opts: any): any
 			record.views[key] = hit
 		end
 		return hit.view
+	end
+
+	-- Internal replication input, never exposed on ctx. Module sections are committed frozen
+	-- copy-on-write trees. Snapshot.copyShared still sanitizes/copies every changed wire subtree;
+	-- avoid first making an identical read-view copy only to copy it again for the wire.
+	function d.replicationSource(player: any): (any, any)
+		local record = records[player]
+		if record == nil then
+			return nil, nil
+		end
+		return record.root, record.versions
 	end
 
 	function d.frameworkField(player: any, field: string): any

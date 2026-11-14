@@ -150,7 +150,7 @@ function SortedMapStore.new(opts: any): any
 	local chargesByStore: { [string]: { [string]: { any }? } } = {}
 	local self: any = {}
 
-	function self.forModule(moduleName: string, assertUsable: (() -> ())?): (string) -> any
+	function self.forModule(moduleName: string, assertUsable: (() -> ())?, ticket: any?): (string) -> any
 		return function(name: string): any
 			if assertUsable then
 				assertUsable()
@@ -172,6 +172,9 @@ function SortedMapStore.new(opts: any): any
 			chargesByStore[storeName] = charges
 
 			local function checkKey(what: string, key: any)
+				if assertUsable then
+					assertUsable()
+				end
 				if type(key) ~= "string" or key == "" or #key > SortedMapStore.MAX_KEY then
 					error(
 						`{moduleName}: sortedMap.{what}: key must be a string of 1..{SortedMapStore.MAX_KEY} characters`,
@@ -210,13 +213,30 @@ function SortedMapStore.new(opts: any): any
 
 			-- one call: units, then the backend in pcall, retried on a throttle or failure
 			local function run(what: string, units: number, fn: () -> any): (boolean, any)
+				if assertUsable then
+					assertUsable()
+				end
 				local reason, lastErr = "failed", nil
 				for attempt = 1, #SortedMapStore.RETRY_WAITS + 1 do
-					if budget ~= nil and not budget.chargeUnits(moduleName, units) then
+					local receipt: any = nil
+					if ticket ~= nil then
+						receipt = budget.spendReservation(ticket, moduleName, units)
+						if receipt == nil then
+							return false, "budget"
+						end
+					elseif budget ~= nil and not budget.chargeUnits(moduleName, units) then
 						return false, "budget"
 					end
 					local ok, result = pcall(fn)
 					if ok then
+						if receipt ~= nil and what == "range" then
+							budget.refundReservation(
+								ticket,
+								moduleName,
+								receipt,
+								math.max(0, units - 1 - #result)
+							)
+						end
 						return true, result
 					end
 					reason, lastErr = SortedMapStore.classify(result), result
@@ -416,10 +436,14 @@ function SortedMapStore.new(opts: any): any
 						2
 					)
 				end
-				local okCall, rows = run("range", SortedMapStore.UNITS.range, function()
-					return store().range(direction, count, lower, upper)
-				end)
-				if okCall and budget ~= nil then
+				local okCall, rows = run(
+					"range",
+					if ticket ~= nil then count + 1 else SortedMapStore.UNITS.range,
+					function()
+						return store().range(direction, count, lower, upper)
+					end
+				)
+				if okCall and budget ~= nil and ticket == nil then
 					budget.recordUnits(moduleName, #rows) -- a range costs one unit per row returned plus one
 				end
 				return okCall, rows
@@ -428,6 +452,36 @@ function SortedMapStore.new(opts: any): any
 		end
 	end
 
+	function self.memoryBudgetForModule(moduleName: string, assertUsable: (() -> ())?): any
+		return table.freeze({
+			reserve = function(units: number): (any, string?)
+				if assertUsable then
+					assertUsable()
+				end
+				-- Old injected budgets cannot bypass accounting by fabricating a ticket.
+				if budget == nil or type(budget.reserveUnits) ~= "function" then
+					return nil, "budget"
+				end
+				local token = budget.reserveUnits(moduleName, units)
+				if token == nil then
+					return nil, "budget"
+				end
+				local function active()
+					if assertUsable then
+						assertUsable()
+					end
+					assert(budget.reservationActive(token, moduleName), "memory reservation was released")
+				end
+				return table.freeze({
+					sortedMap = self.forModule(moduleName, active, token),
+					release = function()
+						budget.releaseReservation(token, moduleName)
+					end,
+				}),
+					nil
+			end,
+		})
+	end
 	return self
 end
 

@@ -44,6 +44,8 @@ type Entry = {
 	extraVersions: { [string]: number },
 	built: { [string]: { m: any, data: any, shared: number, extra: number } },
 	framework: { [string]: any },
+	frameworkVersion: number,
+	frameworkBuilt: any,
 	state: any,
 	subscribed: boolean,
 	sent: any,
@@ -63,6 +65,7 @@ function Replication.new(opts: any): any
 	local data = opts.data
 	local isPlayer: (any) -> boolean = opts.isPlayer
 	local specs: { ModuleSpec } = {}
+	local specNames: { [string]: boolean } = {}
 	for _, ref in opts.modules do
 		local d = ref.data
 		if d and type(d.replicate) == "table" and #d.replicate > 0 then
@@ -77,6 +80,7 @@ function Replication.new(opts: any): any
 				end
 			end
 			table.insert(specs, { name = ref.name, key = d.key, fields = fields })
+			specNames[ref.name] = true
 		end
 	end
 
@@ -84,6 +88,7 @@ function Replication.new(opts: any): any
 	local sharedModule: { [string]: { [string]: any } } = {}
 	local sharedVersions: { [string]: number } = {}
 	local sharedFramework: { [string]: any } = { paidRandomRestricted = true, activeEvents = {} }
+	local sharedFrameworkVersion = 0
 	local dirty: { [any]: boolean } = {}
 	local needsFlush = false
 
@@ -110,6 +115,8 @@ function Replication.new(opts: any): any
 				extraVersions = {},
 				built = {},
 				framework = {},
+				frameworkVersion = 0,
+				frameworkBuilt = nil,
 				state = nil,
 				subscribed = false,
 				sent = nil,
@@ -135,7 +142,9 @@ function Replication.new(opts: any): any
 		end
 		local shared = sharedModule[name]
 		local extra = entry.extra[name]
-		if shared ~= nil or extra ~= nil then
+		if last ~= nil and last.shared == sharedVersion and last.extra == extraVersion then
+			m.extra = last.m.extra
+		elseif shared ~= nil or extra ~= nil then
 			local merged = if shared ~= nil then table.clone(shared) else {}
 			if extra ~= nil then
 				for k, v in extra do
@@ -156,47 +165,101 @@ function Replication.new(opts: any): any
 	end
 
 	local function build(player: any, entry: Entry): any
-		local loaded = data.isLoaded(player)
-		local fw: { [string]: any } = table.clone(sharedFramework)
-		for k, v in entry.framework do
-			fw[k] = v
+		local source, versions: any = nil, nil
+		local loaded: boolean
+		if data.replicationSource then
+			source, versions = data.replicationSource(player)
+			loaded = source ~= nil
+		else
+			loaded = data.isLoaded(player)
 		end
-		local modules: { [string]: any } = {}
+		local frameworkBuilt = entry.frameworkBuilt
+		if
+			frameworkBuilt == nil
+			or frameworkBuilt.shared ~= sharedFrameworkVersion
+			or frameworkBuilt.mine ~= entry.frameworkVersion
+		then
+			local fw = table.clone(sharedFramework)
+			for k, v in entry.framework do
+				fw[k] = v
+			end
+			frameworkBuilt = { shared = sharedFrameworkVersion, mine = entry.frameworkVersion, value = fw }
+			entry.frameworkBuilt = frameworkBuilt
+		end
+		local fw = frameworkBuilt.value
+		local previous = entry.state
+		local modules: { [string]: any } = if previous then previous.modules else {}
+		local owned = previous == nil
+		local function put(name: string, value: any)
+			if modules[name] ~= value then
+				if not owned then
+					modules = table.clone(modules)
+					owned = true
+				end
+				modules[name] = value
+			end
+		end
 		for _, spec in specs do
 			local d: any = false -- false: the module has a replicated section but no data yet
 			if loaded then
-				local version = data.sectionVersion(player, spec.key)
+				local version = if versions
+					then versions[spec.key] or 0
+					else data.sectionVersion(player, spec.key)
 				local cache = entry.caches[spec.name]
-				if cache == nil or cache.version ~= version then
-					local view = data.view(player, spec.key)
-					local picked: { [string]: any } = {}
-					if type(view) == "table" then
-						for _, f in spec.fields do
-							-- reuse the last copy of every unchanged subtree (benchmark fix)
-							local copied = if cache and type(cache.view) == "table"
-								then Snapshot.copyShared(view[f], cache.view[f], cache.data[f])
-								else Snapshot.copy(view[f])
-							if copied ~= nil then
-								picked[f] = copied
+				if cache == nil or cache.version ~= version or (source ~= nil and cache.root ~= source) then
+					local view = if source then source[spec.key] else data.view(player, spec.key)
+					local picked: { [string]: any } = if cache then cache.data else {}
+					local pickedOwned = cache == nil
+					for _, f in spec.fields do
+						local value = if type(view) == "table" then view[f] else nil
+						local copied = if source ~= nil
+							then Snapshot.copyCommitted(
+								value,
+								if cache then cache.view[f] else nil,
+								if cache then cache.data[f] else nil
+							)
+							elseif cache and type(cache.view) == "table" then Snapshot.copyShared(
+								value,
+								cache.view[f],
+								cache.data[f]
+							)
+							else Snapshot.copy(value)
+						if picked[f] ~= copied then
+							if not pickedOwned then
+								picked = table.clone(picked)
+								pickedOwned = true
 							end
+							picked[f] = copied
 						end
 					end
-					cache = { version = version, data = picked, view = view }
-					entry.caches[spec.name] = cache
+					if cache == nil then
+						cache = { version = version, data = picked, view = view, root = source }
+						entry.caches[spec.name] = cache
+					else
+						cache.version, cache.data, cache.view, cache.root = version, picked, view, source
+					end
 				end
 				d = cache.data
 			end
-			modules[spec.name] = moduleState(entry, spec.name, d)
+			put(spec.name, moduleState(entry, spec.name, d))
 		end
 		for name in sharedModule do
-			if modules[name] == nil then
-				modules[name] = moduleState(entry, name, false)
+			if not specNames[name] then
+				put(name, moduleState(entry, name, false))
 			end
 		end
 		for name in entry.extra do
-			if modules[name] == nil then
-				modules[name] = moduleState(entry, name, false)
+			if not specNames[name] and sharedModule[name] == nil then
+				put(name, moduleState(entry, name, false))
 			end
+		end
+		if
+			previous ~= nil
+			and previous.modules == modules
+			and previous.loaded == loaded
+			and previous.framework == fw
+		then
+			return previous
 		end
 		return { loaded = loaded, framework = fw, modules = modules }
 	end
@@ -274,11 +337,13 @@ function Replication.new(opts: any): any
 			return
 		end
 		entry.framework[key] = wire(value)
+		entry.frameworkVersion += 1
 		r.markDirty(player)
 	end
 
 	function r.setFrameworkAll(key: string, value: any)
 		sharedFramework[key] = wire(value)
+		sharedFrameworkVersion += 1
 		markAll()
 	end
 

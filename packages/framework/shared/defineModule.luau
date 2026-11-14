@@ -53,6 +53,7 @@ local DATA_FIELDS = {
 	replicate = true,
 	serverOnly = true,
 	sanitize = true,
+	beforeSanitize = true,
 	adopts = true,
 }
 local THEME_FIELDS =
@@ -174,6 +175,9 @@ local function checkData(data: any, errors: { string })
 				end
 			end
 		end
+	end
+	if data.beforeSanitize ~= nil and type(data.beforeSanitize) ~= "function" then
+		table.insert(errors, "data.beforeSanitize must be a function(section, info) -> section")
 	end
 	if data.sanitize ~= nil and type(data.sanitize) ~= "function" then
 		table.insert(errors, "data.sanitize must be a function(section) -> section")

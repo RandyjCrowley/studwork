@@ -13,6 +13,7 @@
 local MemoryStores = require(script.Parent.MemoryStores)
 local Scheduler = require(script.Parent.Scheduler)
 
+local OrderedPages = require(script.Parent.Parent.Parent.server.OrderedPages)
 local World = {}
 World.__index = World
 
@@ -367,27 +368,21 @@ function World.dataStoreService(self, server: any)
 			world:_call("RemoveAsync", storeName, tostring(key), server.jobId)
 			world:_remove(storeName, tostring(key), server.jobId)
 		end
-		function ods.GetSortedAsync(_ods, ascending: boolean, pageSize: number)
+		function ods.GetSortedAsync(
+			_ods,
+			ascending: boolean,
+			pageSize: number,
+			minValue: number?,
+			maxValue: number?
+		)
 			world:_call("GetSortedAsync", storeName, "*", server.jobId)
 			local list = {}
 			for key, entry in world.stores[storeName] or {} do
 				table.insert(list, { key = key, value = entry.value })
 			end
-			table.sort(list, function(a, b)
-				if ascending then
-					return a.value < b.value
-				end
-				return a.value > b.value
+			return OrderedPages.new(list, ascending, pageSize, minValue, maxValue, function()
+				world:_call("AdvanceToNextPageAsync", storeName, "*", server.jobId)
 			end)
-			local page = {}
-			for i = 1, math.min(pageSize, #list) do
-				page[i] = list[i]
-			end
-			return {
-				GetCurrentPage = function()
-					return page
-				end,
-			}
 		end
 		return ods
 	end

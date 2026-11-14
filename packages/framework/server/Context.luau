@@ -120,10 +120,14 @@ function Context.build(rt: any, ref: any): any
 		}),
 		-- Durable, atomic, cross-server key-value store; keys are this module's own (prefixed with
 		-- its name). update(key, fn(old) -> new) -> (ok, new); yields (SharedStore.luau).
-		shared = rt.shared.forModule(name, rt.assertUsable),
+		shared = rt.shared.forModule(name, rt.assertUsable, function()
+			assert(rt.phase ~= "init" and rt.phase ~= "start", "shared.get cannot run in init/start")
+			assert(data.openTxPlayer() == nil, "shared.get cannot run in a transaction")
+		end),
 		-- (added in v1.7.0, §23.3-§23.5) ordered stores, sorted maps and the census, per module
 		ordered = rt.orderedStore.forModule(name, rt.assertUsable),
 		sortedMap = rt.sortedMapStore.forModule(name, rt.assertUsable),
+		memoryBudget = rt.sortedMapStore.memoryBudgetForModule(name, rt.assertUsable),
 		census = rt.census.api,
 		-- (added in v1.6.0, adopting.md §3) a one-time import of the player's OLD save; init only
 		importLegacy = function(spec: any)
@@ -153,14 +157,34 @@ function Context.build(rt: any, ref: any): any
 
 	local prefix = string.lower(name)
 	local console = table.freeze({
-		register = function(command: string, fn: (player: any, ...string) -> any, help: string?)
+		setAuthorizer = rt.consolePolicy.install,
+		register = function(
+			command: string,
+			fn: (player: any, ...string) -> any,
+			help: string?,
+			options: any?
+		)
 			assert(
 				type(command) == "string" and string.match(command, "^[%w_%-]+$"),
 				"console command must be a word"
 			)
 			local full = prefix .. " " .. command
 			assert(rt.console[full] == nil, `console command '{full}' already registered`)
-			rt.console[full] = { owner = name, fn = fn, help = help or "" }
+			assert(type(fn) == "function", "console handler must be a function")
+			assert(
+				options == nil
+					or (
+						type(options) == "table"
+						and (options.adminOnly == nil or type(options.adminOnly) == "boolean")
+					),
+				"invalid console options"
+			)
+			rt.console[full] = {
+				owner = name,
+				fn = fn,
+				help = help or "",
+				adminOnly = options ~= nil and options.adminOnly == true,
+			}
 		end,
 	})
 
@@ -201,6 +225,7 @@ function Context.build(rt: any, ref: any): any
 			return data.section(tx, needKey("ctx.section"))
 		end,
 		framework = table.freeze({
+			isAdmin = rt.consolePolicy.isAdmin,
 			firstJoin = function(player: any): number
 				return data.frameworkField(player, "firstJoin")
 			end,
