@@ -68,6 +68,33 @@ local function sweep(w, repair, slices)
 	end
 end
 describe("earliest permanent discovery repair", function()
+	it("a legacy seed snapshot cannot replace a canonical winner installed while its read yields", function()
+		local w = setup(1)
+		local raw = w.h:orderedStore("Leaderboards", "b1")
+		raw.seed({ ["9"] = 1000 })
+		local get, once = raw.get, true
+		raw.get = function(...)
+			local value = get(...)
+			if once then
+				once = false
+				coroutine.yield("seed-read")
+			end
+			return value
+		end
+		local incoming = w.job(9, 20, 2)
+		local writer = w.worker()
+		local thread = coroutine.create(function()
+			expect(writer.write(incoming)).toBe(true)
+		end)
+		expect(select(2, coroutine.resume(thread))).toBe("seed-read")
+		local winner = { v = 100, at = 1, revision = { observedAt = 1, serverNonce = "s", sequence = 1 } }
+		w.backend.values["Leaderboards/t/9"] = { boards = { b1 = winner } }
+		w.h.clock += 10
+		assert(coroutine.resume(thread), "resume seed read")
+		expect(w.backend.values["Leaderboards/t/9"].boards.b1).toEqual(winner)
+		expect(raw.get("9")).toBe(100)
+		expect(incoming.pair).toEqual(w.job(9, 20, 2).pair)
+	end)
 	it("refuses malformed enrollment nodes without replacing raw data or acknowledging membership", function()
 		for _, raw in
 			{ false, 7, "damaged", { ["0"] = false }, { ["00"] = true }, { [1] = true }, { extra = {} } }
@@ -248,8 +275,14 @@ describe("earliest permanent discovery repair", function()
 	end)
 	it("canonical-before-index crash is repaired by a fresh empty reader without submit/login", function()
 		local w = setup(1)
-		w.h:orderedStore("Leaderboards", "b1").failNext(3)
+		local raw = w.h:orderedStore("Leaderboards", "b1")
+		local set = raw.set
+		raw.set = function(...)
+			raw.failNext(3) -- fail the index write, not the new prerequisite seed read
+			return set(...)
+		end
 		expect(w.worker().write(w.job(77, 99, 1))).toBe(false)
+		raw.set = set
 		expect(w.backend.values["Leaderboards/t/77"].boards.b1.v).toBe(99)
 		local reader = w.worker()
 		sweep(w, reader, 8)

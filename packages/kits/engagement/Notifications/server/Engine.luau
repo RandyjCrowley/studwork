@@ -582,7 +582,13 @@ function Engine.new(ctx: any, templates: any, opts: any): any
 	end
 	local function cleanup(id: number, key: string, value: any, tickets: any)
 		local ok = ledgerUpdate(id, nil, function(e: any): any
-			if type(value) == "table" and e.qg[key] == value.generation then
+			-- An unversioned row cannot own a ledger slot: another legacy producer may have
+			-- replaced it since range(). Leave that bounded slot to normal stale pruning.
+			if
+				type(value) == "table"
+				and type(value.generation) == "string"
+				and e.qg[key] == value.generation
+			then
 				e.q[key], e.qg[key] = nil, nil
 			end
 			return Ledger.release(e, jobId, nil, false), nil
@@ -590,6 +596,39 @@ function Engine.new(ctx: any, templates: any, opts: any): any
 		if ok then
 			retire(id, key, value, tickets[7])
 		end
+	end
+	-- Only the never-attempted v1.8 schedule shape is eligible. A claim (c), retry (n),
+	-- or unknown field cannot prove that an earlier transport was not accepted.
+	local function legacySchedule(value: any): boolean
+		if type(value) ~= "table" then
+			return false
+		end
+		for field in value do
+			if field ~= "k" and field ~= "at" and field ~= "p" and field ~= "o" then
+				return false
+			end
+		end
+		return value.p == nil or type(value.p) == "table"
+	end
+	local function adoptLedger(id: number, value: any): boolean
+		-- Adoption alone needs another protected read/update pair. Never borrow issuance or
+		-- post-POST completion tickets: ordinary modern schedules keep their nominal cost.
+		local held = preflight({ 1, 2 })
+		if held == nil then
+			return false
+		end
+		local ran, ok, why = pcall(ledgerUpdate, id, value.at, function(e: any): any
+			if e.qg[value.key] == value.generation then
+				return e, nil
+			end
+			if e.qg[value.key] ~= nil or e.q[value.key] ~= value.at then
+				return nil, "conflict"
+			end
+			e.qg[value.key] = value.generation
+			return e, nil
+		end, held[1], held[2])
+		free(held)
+		return ran and ok and why == nil
 	end
 	local function process(row: any, tickets: any)
 		local idText, key = string.match(tostring(row.key), "^(%d+)/(.+)$")
@@ -600,35 +639,48 @@ function Engine.new(ctx: any, templates: any, opts: any): any
 		if type(value) == "table" and value.terminal then
 			return
 		end
+		local legacy = legacySchedule(value)
+		local staleAt = if legacy and type(value.at) == "number"
+			then value.at + staleSeconds
+			else if type(value) == "table" then value.staleAt else nil
 		if
 			type(value) ~= "table"
 			or type(value.at) ~= "number"
 			or value.at ~= value.at
 			or math.abs(value.at) == math.huge
 			or type(value.k) ~= "string"
-			or type(value.generation) ~= "string"
-			or value.generation == ""
-			or type(value.staleAt) ~= "number"
-			or value.staleAt ~= value.staleAt
-			or math.abs(value.staleAt) == math.huge
-			or value.staleAt < value.at
-			or ctx.now() > value.staleAt
+			or (not legacy and (type(value.generation) ~= "string" or value.generation == ""))
+			or type(staleAt) ~= "number"
+			or staleAt ~= staleAt
+			or math.abs(staleAt) == math.huge
+			or staleAt < value.at
+			or ctx.now() > staleAt
 			or templates[value.k] == nil
 		then
 			cleanup(id, key, value, tickets)
 			return
 		end
+		local observed = value
 		value = table.clone(value)
 		value.key = key
+		if legacy then
+			value.generation, value.staleAt = unique(), staleAt
+		end
 		local won = false
 		local claimed, current = map("due", id, tickets[2]).update(
 			row.key,
 			function(old: any, sortKey: any): any
 				won = false
-				if not matches(old, value) or type(sortKey) ~= "number" or sortKey > ctx.now() then
+				local same = if legacy
+					then equal(old, observed) and sortKey == row.sortKey
+					else matches(old, value)
+				if not same or type(sortKey) ~= "number" or sortKey > ctx.now() then
 					return nil
 				end
 				local out = table.clone(old)
+				if legacy then
+					out.generation, out.staleAt, out.legacy = value.generation, value.staleAt, true
+				end
 				out.c = jobId
 				won = true
 				return out, ctx.now() + cfg.schedule.leaseSeconds
@@ -643,6 +695,9 @@ function Engine.new(ctx: any, templates: any, opts: any): any
 		end
 		value = table.clone(current)
 		value.key = key
+		if value.legacy and not adoptLedger(id, value) then
+			return -- generation is durable; a later claim resumes bookkeeping without a new identity
+		end
 		local tpl = templates[value.k]
 		local params = Templates.checkParams(tpl, value.p or {})
 		if params == nil then

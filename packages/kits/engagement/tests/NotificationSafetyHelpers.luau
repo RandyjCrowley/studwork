@@ -45,8 +45,8 @@ function H.new(options)
 			Notifications = {
 				templates = { plain = { messageId = "1002", cooldownHours = 0 } },
 				schedule = { shards = 1, batch = 1, leaseSeconds = 45, staleAfterHours = 0.02 },
-				quiet = { startHour = 0, endHour = 0 },
-				limits = { perPlayerPerDay = opts.perDay or 1000, minGapHours = 0 },
+				quiet = { startHour = 0, endHour = opts.quietEnd or 0 },
+				limits = { perPlayerPerDay = opts.perDay or 1000, minGapHours = opts.minGapHours or 0 },
 			},
 		},
 	})

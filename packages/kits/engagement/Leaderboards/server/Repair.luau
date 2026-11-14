@@ -61,12 +61,27 @@ function Repair.new(ctx: any, boardIds: { string }, boards: any, storeFor: (stri
 		if not self.enroll(job.userId) then
 			return false
 		end
+		-- Read the last legacy copy BEFORE either canonical merge or index replacement. A failed
+		-- read is not absence. This snapshot and the caller's achievement pair never acquire a
+		-- retry-time timestamp; only a still-missing canonical board may adopt the untimed seed.
+		local store = storeFor(job.board.id)
+		local read, legacy = store.get(tostring(job.userId))
+		if not read then
+			return false
+		end
 		local ok, row = ctx.data.shared.update(canonical(job.userId), function(raw: any): any
 			local record = {
 				boards = if type(raw) == "table" and type(raw.boards) == "table"
 					then table.clone(raw.boards)
 					else {},
 			}
+			if
+				record.boards[job.board.id] == nil
+				and type(legacy) == "number"
+				and legacy >= job.board.minValue
+			then
+				record.boards[job.board.id] = { v = legacy }
+			end
 			record.boards[job.board.id] =
 				Achievement.merge(job.board.mode, job.board.order, record.boards[job.board.id], job.pair)
 			return record
