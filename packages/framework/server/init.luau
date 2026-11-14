@@ -75,6 +75,7 @@ local Replication = require(script.Replication)
 local Services = require(script.Services)
 local Shop = require(script.Shop)
 local SharedStore = require(script.SharedStore)
+local ConsolePolicy = require(script.ConsolePolicy)
 local SortedMapStore = require(script.SortedMapStore)
 local Store = require(script.Store)
 local StoreBudget = require(script.StoreBudget)
@@ -317,6 +318,22 @@ function Server.start(gameConfig: any, serverConfig: any?, opts: any?): any
 		return false
 	end
 
+	rt.consolePolicy = ConsolePolicy.new({
+		phase = function()
+			return rt.phase
+		end,
+		now = function()
+			return if rt.now then rt.now() else os.time()
+		end,
+		log = function(msg: string)
+			rt.logSink("warn", msg)
+		end,
+		isPlayer = platform.isPlayer,
+		legacy = function(player: any): boolean
+			local admins = if type(serverConfig) == "table" then serverConfig.admins else nil
+			return Admins.isAdmin(player.UserId, rt.isStudio, admins, gameConfig.admins)
+		end,
+	})
 	Boot.attach(rt)
 
 	local impls: { [any]: any } = {}
@@ -387,13 +404,7 @@ function Server.start(gameConfig: any, serverConfig: any?, opts: any?): any
 		rt.console["adopt status"] = {
 			owner = "framework",
 			help = "adopt status [userId]: the player's legacy import markers (Studio or admin)",
-			fn = function(caller: any, userId: string?): string
-				local admins = if type(rt.serverConfig) == "table" then rt.serverConfig.admins else nil
-				local allowed = rt.isStudio
-					or (caller ~= nil and Admins.isAdmin(caller.UserId, rt.isStudio, admins, nil))
-				if not allowed then
-					return "Studio or admin only"
-				end
+			fn = function(_caller: any, userId: string?): string
 				local player = target(userId)
 				if player == nil or not rt.data.isLoaded(player) then
 					return "no loaded player"
@@ -683,6 +694,7 @@ function Server.start(gameConfig: any, serverConfig: any?, opts: any?): any
 			legacy = rt.legacy,
 			modules = order,
 			gameId = gameConfig.gameId,
+			gameConfig = { items = result.items, itemRenames = gameConfig.itemRenames or {} },
 			now = now,
 			log = warnLog,
 			require = o.require,
@@ -708,6 +720,7 @@ function Server.start(gameConfig: any, serverConfig: any?, opts: any?): any
 		rt.gameConfigPublic = table.freeze({
 			gameId = gameConfig.gameId,
 			items = result.items,
+			itemRenames = Freeze.freezeCopy(gameConfig.itemRenames or {}),
 			products = Freeze.freezeCopy(gameConfig.products or { passes = {}, devProducts = {} }),
 			events = Freeze.freezeCopy(gameConfig.events or {}),
 			analytics = Freeze.freezeCopy(gameConfig.analytics or {}),
@@ -765,7 +778,6 @@ function Server.start(gameConfig: any, serverConfig: any?, opts: any?): any
 			isPlayer = platform.isPlayer,
 			log = warnLog,
 		})
-		local admins = if type(serverConfig) == "table" then serverConfig.admins else nil
 		rt.events = Events.new({
 			config = rt.gameConfigPublic.events,
 			now = now,
@@ -781,7 +793,7 @@ function Server.start(gameConfig: any, serverConfig: any?, opts: any?): any
 			end,
 			signals = rt.frameworkSignals,
 			isAdmin = function(player: any): boolean
-				return Admins.isAdmin(player.UserId, rt.isStudio, admins, nil)
+				return rt.consolePolicy.isAdmin(player)
 			end,
 		})
 		rt.shop = Shop.new({
@@ -994,10 +1006,12 @@ function Server.start(gameConfig: any, serverConfig: any?, opts: any?): any
 		rt.assertUsable()
 		local words = splitWords(line)
 		local two = `{words[1] or ""} {words[2] or ""}`
+		local canonical = two
 		local cmd = rt.console[two]
 		local rest = 3
 		if cmd == nil then
-			cmd = rt.console[words[1] or ""]
+			canonical = words[1] or ""
+			cmd = rt.console[canonical]
 			rest = 2
 		end
 		if cmd == nil then
@@ -1024,6 +1038,11 @@ function Server.start(gameConfig: any, serverConfig: any?, opts: any?): any
 					`unknown command '{line}': did you mean {table.concat(shown, ", ")}? (try 'help')`
 			end
 			return false, `unknown command '{line}' (try 'help')`
+		end
+		if
+			not rt.consolePolicy.allow(player, canonical, cmd.owner == "framework" or cmd.adminOnly == true)
+		then
+			return false, "no_permission"
 		end
 		return pcall(cmd.fn, player, table.unpack(words, rest))
 	end

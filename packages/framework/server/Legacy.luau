@@ -76,6 +76,7 @@
 	  written, so every Studio playtest still loads and a published server imports for real.
 ]]
 
+local OrderedPages = require(script.Parent.OrderedPages)
 local Legacy = {}
 
 Legacy.QUIET_SECONDS = 120 -- a value written this recently may be an old server's final save
@@ -337,24 +338,19 @@ function Legacy.memory(seed: any?): any
 			function ods.RemoveAsync(_o: any, key: string)
 				put(key, nil, "RemoveAsync")
 			end
-			function ods.GetSortedAsync(_o: any, ascending: boolean, pageSize: number): any
+			function ods.GetSortedAsync(
+				_o: any,
+				ascending: boolean,
+				pageSize: number,
+				minValue: number?,
+				maxValue: number?
+			): any
 				local list = {}
 				local entries: { [string]: number } = ordered[id] or {}
 				for key, n in entries do
 					table.insert(list, { key = key, value = n })
 				end
-				table.sort(list, function(a, b)
-					return if ascending then a.value < b.value else a.value > b.value
-				end)
-				local page = {}
-				for i = 1, math.min(pageSize, #list) do
-					page[i] = list[i]
-				end
-				return {
-					GetCurrentPage = function(): any
-						return page
-					end,
-				}
+				return OrderedPages.new(list, ascending, pageSize, minValue, maxValue)
 			end
 			return ods
 		end

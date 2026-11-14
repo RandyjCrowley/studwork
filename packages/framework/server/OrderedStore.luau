@@ -262,6 +262,88 @@ function OrderedStore.new(opts: any): any
 					return store().top(count, order, minValue, maxValue)
 				end)
 			end
+			function api.topWithTies(
+				count: number,
+				order: string,
+				minValue: number?,
+				maxValue: number?,
+				maxRows: number?
+			): (boolean, any)
+				if assertUsable then
+					assertUsable()
+				end
+				assert(
+					isInteger(count) and count >= 1 and count <= OrderedStore.MAX_COUNT,
+					"ordered.topWithTies: count must be integer 1..100"
+				)
+				assert(order == "asc" or order == "desc", "ordered.topWithTies: invalid order")
+				local cap = if maxRows == nil then 1000 else maxRows
+				assert(
+					isInteger(cap) and cap >= count and cap <= 10000,
+					"ordered.topWithTies: maxRows must be integer count..10000"
+				)
+				assert(minValue == nil or isInteger(minValue), "ordered.topWithTies: invalid minValue")
+				assert(maxValue == nil or isInteger(maxValue), "ordered.topWithTies: invalid maxValue")
+				assert(
+					minValue == nil or maxValue == nil or minValue <= maxValue,
+					"ordered.topWithTies: inverted bounds"
+				)
+				local ok, pages = run("top", false, function()
+					return store().pages(OrderedStore.MAX_COUNT, order, minValue, maxValue)
+				end)
+				if not ok then
+					return false, pages
+				end
+				local rows, seen = {}, {}
+				local boundary: number? = nil
+				local previous: number? = nil
+				while true do
+					local readOK, page = pcall(function()
+						return pages:GetCurrentPage()
+					end)
+					if not readOK or type(page) ~= "table" or (#page == 0 and not pages.IsFinished) then
+						return false, "failed"
+					end
+					for _, row in page do
+						if type(row.key) ~= "string" or not isInteger(row.value) or seen[row.key] then
+							return false, "failed"
+						end
+						if
+							previous ~= nil
+							and (if order == "asc" then row.value < previous else row.value > previous)
+						then
+							return false, "failed"
+						end
+						if
+							(minValue ~= nil and row.value < minValue)
+							or (maxValue ~= nil and row.value > maxValue)
+						then
+							return false, "failed"
+						end
+						seen[row.key], previous = true, row.value
+						if boundary ~= nil and row.value ~= boundary then
+							return true, rows
+						end
+						if #rows == cap then
+							return false, "scan_limit"
+						end
+						table.insert(rows, { key = row.key, value = row.value })
+						if #rows == count then
+							boundary = row.value
+						end
+					end
+					if pages.IsFinished then
+						return true, rows
+					end
+					local advanced, err = run("top", false, function()
+						pages:AdvanceToNextPageAsync()
+						return true
+					end)
+					if not advanced then
+						return false, err
+					end
+				end
+			end
 			return table.freeze(api)
 		end
 	end

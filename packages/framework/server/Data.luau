@@ -261,6 +261,13 @@ function Data.new(opts: any): any
 		ownStores["PlayerData_" .. tostring(gameId) .. "_Studio"] = true
 	end
 
+	local loadInfo = Freeze.freezeCopy({
+		gameConfig = {
+			gameId = gameId,
+			items = if opts.gameConfig then opts.gameConfig.items or {} else {},
+			itemRenames = if opts.gameConfig then opts.gameConfig.itemRenames or {} else {},
+		},
+	})
 	local d = {}
 
 	local function changed(player: any)
@@ -313,6 +320,18 @@ function Data.new(opts: any): any
 						end
 					end
 				end
+			end
+			if spec.data.beforeSanitize then
+				local co = coroutine.create(spec.data.beforeSanitize)
+				local ok, out = coroutine.resume(co, section, loadInfo)
+				if coroutine.status(co) ~= "dead" then
+					coroutine.close(co)
+					return nil, `{spec.name} data.beforeSanitize must not yield`
+				end
+				if not ok or type(out) ~= "table" then
+					return nil, `{spec.name} data.beforeSanitize failed (table required): {tostring(out)}`
+				end
+				section = out
 			end
 			if spec.data.sanitize then
 				local ok, out = pcall(spec.data.sanitize, section)

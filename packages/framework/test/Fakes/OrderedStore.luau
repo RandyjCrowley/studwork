@@ -113,6 +113,27 @@ function OrderedFake.new(opts: any?): any
 		return backend.top(count, order, minValue, maxValue)
 	end
 
+	function fake.pages(count: number, order: string, minValue: number?, maxValue: number?): any
+		enter("pages")
+		local pages = backend.pages(count, order, minValue, maxValue)
+		local proxy: any = {}
+		return setmetatable(proxy, {
+			__index = function(_, key)
+				if key == "AdvanceToNextPageAsync" then
+					return function()
+						enter("advance")
+						pages:AdvanceToNextPageAsync()
+					end
+				end
+				if key == "GetCurrentPage" then
+					return function()
+						return pages:GetCurrentPage()
+					end
+				end
+				return pages[key]
+			end,
+		})
+	end
 	function fake.entries(): { [string]: number }
 		if peek ~= nil then
 			return table.clone(peek())

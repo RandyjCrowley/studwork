@@ -26,6 +26,9 @@
 	stored as the tombstone { ["$deleted"] = true } and read back as nil.
 ]]
 
+local Shared = require(script.Parent.Shared)
+local requireShared = require :: any
+local Freeze = requireShared(Shared.Freeze)
 local SharedStore = {}
 
 SharedStore.RETRIES = 3
@@ -39,7 +42,11 @@ end
 
 function SharedStore.memory(): any
 	local values: { [string]: any } = {}
-	local b: any = { values = values, calls = 0 }
+	local b: any = { values = values, calls = 0, reads = 0 }
+	function b.get(fullKey: string): any
+		b.reads += 1
+		return values[fullKey]
+	end
 	function b.update(fullKey: string, transform: (any) -> (boolean, any)): any
 		b.calls += 1
 		local write, new = transform(values[fullKey])
@@ -64,6 +71,32 @@ function SharedStore.dataStore(service: any, name: string, opts: any?): any
 	local store: any = nil
 	local fallback: any = nil
 	local b: any = {}
+	function b.get(fullKey: string): any
+		if fallback then
+			return fallback.get(fullKey)
+		end
+		local ok, result = pcall(function(): any
+			if store == nil then
+				store = service:GetDataStore(name)
+			end
+			local options: any = if o.getOptions then o.getOptions() else Instance.new("DataStoreGetOptions")
+			options.UseCache = false
+			return store:GetAsync(fullKey, options)
+		end)
+		if ok then
+			return result
+		end
+		if o.isStudio and looksLikeNoAccess(result) then
+			fallback = SharedStore.memory()
+			if o.log then
+				o.log(
+					"[StudWork.Shared] DataStore API unavailable in Studio; using an in-memory shared store - nothing persists or crosses servers."
+				)
+			end
+			return fallback.get(fullKey)
+		end
+		error(result, 0)
+	end
 	function b.update(fullKey: string, transform: (any) -> (boolean, any)): any
 		if fallback then
 			return fallback.update(fullKey, transform)
@@ -104,7 +137,8 @@ function SharedStore.new(opts: any): any
 	local log: (string) -> () = opts.log or function(_m: string) end
 	local self: any = { backend = backend }
 
-	function self.forModule(moduleName: string, assertUsable: (() -> ())?): any
+	local transforming = false
+	function self.forModule(moduleName: string, assertUsable: (() -> ())?, assertReadUsable: (() -> ())?): any
 		local prefix = moduleName .. "/"
 		local function update(key: string, fn: (old: any) -> any): (boolean, any)
 			if assertUsable then
@@ -123,7 +157,9 @@ function SharedStore.new(opts: any): any
 			local fnError: any = nil
 			local function transform(raw: any): (boolean, any)
 				local old = if isTombstone(raw) then nil else raw
+				transforming = true
 				local ok, new = pcall(fn, old)
+				transforming = false
 				if not ok then
 					fnError = new
 					return false, nil
@@ -159,7 +195,37 @@ function SharedStore.new(opts: any): any
 			)
 			return false, nil
 		end
-		return table.freeze({ update = update })
+		local function get(key: string): (boolean, any)
+			if assertUsable then
+				assertUsable()
+			end
+			if assertReadUsable then
+				assertReadUsable()
+			end
+			assert(not transforming, "ctx.data.shared.get cannot run inside an update transform")
+			assert(type(key) == "string" and key ~= "", "ctx.data.shared.get: key must be a non-empty string")
+			local fullKey = prefix .. key
+			assert(
+				#fullKey <= SharedStore.MAX_KEY_LENGTH,
+				"ctx.data.shared.get: full key exceeds 50 characters"
+			)
+			if type(backend.get) ~= "function" then
+				log(`[StudWork.Shared] {moduleName}: backend lacks read-only get`)
+				return false, nil
+			end
+			for attempt = 0, SharedStore.RETRIES do
+				local ok, value = pcall(backend.get, fullKey)
+				if ok then
+					return true, if isTombstone(value) then nil else Freeze.freezeCopy(value)
+				end
+				if attempt < SharedStore.RETRIES then
+					wait(SharedStore.BACKOFF * 2 ^ attempt)
+				end
+			end
+			log(`[StudWork.Shared] {moduleName}: get '{key}' failed after {SharedStore.RETRIES + 1} tries`)
+			return false, nil
+		end
+		return table.freeze({ update = update, get = get })
 	end
 
 	return self

@@ -41,6 +41,7 @@ export type Options = {
 	moduleNetLog: { any }?, -- (v1.7.0) set by StudWork.test: what the modules' fake net events were sent
 	config: { [string]: any }?,
 	items: { any }?,
+	itemRenames: { [string]: string }?,
 	gameId: string?,
 	theme: any?,
 	products: any?,
@@ -314,6 +315,7 @@ local function build(opts: Options): (any, any)
 		modules = opts.modules,
 		config = opts.config,
 		items = opts.items or {},
+		itemRenames = opts.itemRenames,
 		theme = opts.theme,
 		products = opts.products,
 		events = opts.events,

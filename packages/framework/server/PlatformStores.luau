@@ -48,7 +48,7 @@ PlatformStores.REQUEST_TYPES = table.freeze({
 	top = "GetSortedAsync",
 })
 
-local ORDERED_METHODS = { "get", "set", "increment", "update", "remove", "top" }
+local ORDERED_METHODS = { "get", "set", "increment", "update", "remove", "top", "pages" }
 local SORTED_METHODS = { "get", "set", "update", "remove", "range" }
 
 -- Studio without API access (unpublished place, or "Enable Studio Access to API Services" off)
@@ -119,6 +119,9 @@ function PlatformStores.orderedAdapter(ods: any, opts: any?): any
 		end
 		return rows
 	end
+	function b.pages(count: number, order: string, minValue: number?, maxValue: number?): any
+		return ods:GetSortedAsync(order == "asc", count, minValue, maxValue)
+	end
 	b.requestBudget = o.requestBudget
 	return b
 end
@@ -156,29 +159,7 @@ function PlatformStores.orderedShim(ods: any, opts: any?): any
 		minValue: number?,
 		maxValue: number?
 	): any
-		local all = ods:GetSortedAsync(ascending, math.huge):GetCurrentPage()
-		local rows = {}
-		for _, entry in all do
-			local v = entry.value
-			if (minValue == nil or v >= minValue) and (maxValue == nil or v <= maxValue) then
-				table.insert(rows, { key = tostring(entry.key), value = v })
-			end
-		end
-		table.sort(rows, function(a: any, b: any): boolean
-			if a.value ~= b.value then
-				return if ascending then a.value < b.value else a.value > b.value
-			end
-			return a.key < b.key
-		end)
-		local page = {}
-		for i = 1, math.min(pageSize, #rows) do
-			page[i] = rows[i]
-		end
-		return {
-			GetCurrentPage = function(): { any }
-				return page
-			end,
-		}
+		return ods:GetSortedAsync(ascending, pageSize, minValue, maxValue)
 	end
 	return shim
 end
