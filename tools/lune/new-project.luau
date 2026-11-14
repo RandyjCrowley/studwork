@@ -56,6 +56,7 @@ elseif cmd == "parse" then
 	out("modules", if opts.modules then table.concat(opts.modules, ",") else nil)
 	out("url", opts.url)
 	out("tag", opts.tag)
+	out("ref", opts.ref)
 	out("install", if opts.install then "1" else "0")
 	out("authorName", opts.authorName)
 	out("authorEmail", opts.authorEmail)

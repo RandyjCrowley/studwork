@@ -127,7 +127,10 @@ if fs.isDir(dir .. "/migrations") then
 		end
 	end
 end
-local plan, err = MakeGen.nextMigration(source, existing, label, dir, { from = resolved.version })
+local plan, err = MakeGen.nextMigration(source, existing, label, dir, {
+	from = resolved.version,
+	key = MakeMigration.resolveKey(fs, luau, dir),
+})
 if plan == nil then
 	fail(tostring(err))
 end
@@ -272,7 +275,16 @@ if #projects == 0 then
 			.. "/migrations next to module.luau in your Rojo project (ReplicatedStorage.Modules.<Name>.migrations)"
 	)
 end
-pcall(process.exec, "stylua", { "--config-path", require("./Roots").core("stylua.toml"), dir })
+local formatArgs = {
+	"--config-path",
+	require("./Roots").core("stylua.toml"),
+	`{dir}/migrations/{plan.file}.luau`,
+	`{dir}/tests/Migration{string.format("%03d", plan.version)}.spec.luau`,
+}
+for _, w in writes do
+	table.insert(formatArgs, w.path)
+end
+pcall(process.exec, "stylua", formatArgs)
 print(
 	string.format(
 		"created %s/migrations/%s.luau (data.version %d -> %d)",

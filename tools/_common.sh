@@ -155,6 +155,15 @@ core_path() {
 	fi
 }
 
+# For commands that create child repositories: never inherit the invoking hook's repo/index.
+# Do not use this for checks of the caller's staged files (including partial commits).
+clear_git_repo_env() {
+	local v
+	for v in $(git rev-parse --local-env-vars); do
+		case "$v" in GIT_CONFIG_PARAMETERS | GIT_CONFIG_COUNT) ;; *) unset "$v" ;; esac
+	done
+}
+
 # lune_tool <name> [args...]: run the core's tools/lune/<name>
 lune_tool() {
 	local name="$1"

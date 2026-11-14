@@ -330,10 +330,10 @@ end
 
 print(
 	string.format(
-		"created %s (servePort %d). Next: fill src/shared/Config, then tools/dev %s",
+		"created %s (servePort %d). Next: fill src/shared/Config, then tools/dev%s",
 		target,
 		port,
-		name
+		if atRoot then "" else " " .. name
 	)
 )
 

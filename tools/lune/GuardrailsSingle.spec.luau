@@ -28,6 +28,28 @@ describe("guardrails: single-game project", function()
 		end
 	end)
 
+	it("pins the initial exact ref only with every independent staged and repository fence", function()
+		local source = fs.readFile("tools/lune/guardrails.luau")
+		for _, case in
+			{
+				"scaffold ref: exact initial gitlink",
+				"scaffold ref: wrong SHA",
+				"scaffold ref: existing HEAD",
+				"scaffold ref: orphan refs",
+				"scaffold ref: staged mismatch",
+				"scaffold ref: missing gitlink",
+				"scaffold ref: conflict stage",
+				"scaffold ref: wrong mode",
+				"scaffold ref: dirty core",
+				"scaffold ref: missing submodule",
+				"scaffold ref: missing env",
+				"scaffold ref: games repo",
+			}
+		do
+			expect(source).toContain('"' .. case .. '"')
+		end
+	end)
+
 	it("--self-test passes (each planted violation is caught)", function()
 		local result = process.exec("lune", { "run", "tools/lune/guardrails", "--self-test" })
 		expect(result.stdout .. result.stderr).toContain("every check catches its planted violation")

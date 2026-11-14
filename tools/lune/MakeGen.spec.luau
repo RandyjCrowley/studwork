@@ -47,6 +47,10 @@ describe("MakeGen names", function()
 end)
 
 describe("tools/make-module", function()
+	it("uses the executing framework major and minor version", function()
+		local files = MakeGen.moduleFiles("QuestLog", "x", { version = "2.7.12" })
+		expect(files["module.luau"]).toContain('framework = "^2.7.0"')
+	end)
 	it("writes the §1 anatomy, every Luau file compiles, and its harness test passes", function()
 		local root = scratch("module")
 		local dir = root .. "/quest-log"

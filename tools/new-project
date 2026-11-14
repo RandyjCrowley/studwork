@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tools/new-project <path> [--name <gameId>] [--modules A,B,C] [--url <studwork-url>] [--tag vX.Y.Z]
+# tools/new-project <path> [--name <gameId>] [--modules A,B,C] [--url <studwork-url>] [--tag vX.Y.Z | --ref <branch|commit>]
 #                   [--no-install] [--author-name <name>] [--author-email <email>]
 # (StudWork v1.5.0, docs/framework/single-game-project.md) Create a complete single-game project
 # at <path> (refused if it exists and is not empty): the repo root is the game, StudWork is the git
@@ -38,7 +38,7 @@ PARSED="$(lune_tool new-project parse "$@")" || {
 	echo "$PARSED" >&2
 	exit 1
 }
-P_PATH="" P_NAME="" P_MODULES="" P_URL="" P_TAG="" P_INSTALL="1" P_AUTHOR_NAME="" P_AUTHOR_EMAIL=""
+P_PATH="" P_NAME="" P_MODULES="" P_URL="" P_TAG="" P_REF="" P_INSTALL="1" P_AUTHOR_NAME="" P_AUTHOR_EMAIL=""
 while IFS="$(printf '\t')" read -r key value; do
 	case "$key" in
 	path) P_PATH="$value" ;;
@@ -46,6 +46,7 @@ while IFS="$(printf '\t')" read -r key value; do
 	modules) P_MODULES="$value" ;;
 	url) P_URL="$value" ;;
 	tag) P_TAG="$value" ;;
+	ref) P_REF="$value" ;;
 	install) P_INSTALL="$value" ;;
 	authorName) P_AUTHOR_NAME="$value" ;;
 	authorEmail) P_AUTHOR_EMAIL="$value" ;;
@@ -56,7 +57,10 @@ EOF
 
 VERSION="$(sed -n 's/^StudWork\.VERSION = "\(.*\)"$/\1/p' "$CORE_ROOT/packages/framework/shared/init.luau")"
 [ -n "$VERSION" ] || die "could not read StudWork.VERSION"
-[ -n "$P_TAG" ] || P_TAG="v$VERSION"
+if [ -z "$P_REF" ] && [ -z "$P_TAG" ]; then P_TAG="v$VERSION"; fi
+
+# All git below targets a NEW repository, never the invoking hook's index/worktree.
+clear_git_repo_env
 
 # the target folder, absolute (relative to where the command was run)
 case "$P_PATH" in
@@ -97,7 +101,7 @@ http://* | https://* | ssh://* | git://* | *@*:*) ;;
 *) SUBMODULE_GIT=(git -c protocol.file.allow=always) ;;
 esac
 
-echo "== tools/new-project $P_PATH (game $P_NAME, StudWork $P_TAG from $P_URL)"
+echo "== tools/new-project $P_PATH (game $P_NAME, StudWork ${P_REF:-$P_TAG} from $P_URL)"
 cd "$TARGET"
 git init -q -b main
 if [ -n "$P_AUTHOR_NAME" ]; then git config user.name "$P_AUTHOR_NAME"; fi
@@ -118,10 +122,43 @@ http://* | https://* | ssh://* | git://* | file://* | *@*:* | /*) ;;
 esac
 echo "== git submodule add $SUB_URL studwork"
 "${SUBMODULE_GIT[@]}" submodule add -q "$SUB_URL" studwork || die "git submodule add failed ($SUB_URL)"
-git -C studwork fetch -q --tags origin 2>/dev/null || true
-git -C studwork rev-parse -q --verify "refs/tags/$P_TAG" >/dev/null ||
-	die "tag $P_TAG does not exist in $SUB_URL (tags: $(git -C studwork tag -l 'v*' | tail -5 | tr '\n' ' '))"
-git -C studwork checkout -q "$P_TAG" || die "could not check out $P_TAG"
+if [ -n "$P_REF" ]; then
+	# Resolve literal refs, never Git revision expressions or abbreviated object IDs.
+	# A branch and tag with the same spelling is ambiguous even if both point at one commit.
+	BRANCH_REF="" TAG_REF="" PIN_SHA=""
+	case "$P_REF" in
+	refs/heads/*) BRANCH_NAME="${P_REF#refs/heads/}" ;;
+	refs/tags/*) BRANCH_NAME="" TAG_REF="$P_REF" ;;
+	refs/*) die "unsupported or ambiguous ref $P_REF" ;;
+	*) BRANCH_NAME="$P_REF" TAG_REF="refs/tags/$P_REF" ;;
+	esac
+	if [ -n "$BRANCH_NAME" ]; then
+		if git -C studwork show-ref --verify --quiet "refs/heads/$BRANCH_NAME"; then
+			BRANCH_REF="refs/heads/$BRANCH_NAME"
+		elif git -C studwork show-ref --verify --quiet "refs/remotes/origin/$BRANCH_NAME"; then
+			BRANCH_REF="refs/remotes/origin/$BRANCH_NAME"
+		fi
+	fi
+	if [ -n "$TAG_REF" ] && ! git -C studwork show-ref --verify --quiet "$TAG_REF"; then TAG_REF=""; fi
+	[ -z "$BRANCH_REF" ] || [ -z "$TAG_REF" ] || die "ambiguous ref $P_REF (branch and tag); use refs/heads/ or refs/tags/"
+	RESOLVED_REF="${BRANCH_REF:-$TAG_REF}"
+	if [ -n "$RESOLVED_REF" ]; then
+		PIN_SHA="$(git -C studwork rev-parse --verify "$RESOLVED_REF^{commit}")" || die "ref $P_REF is not a commit"
+	elif [[ "$P_REF" =~ ^[0-9a-fA-F]{40}$ ]]; then
+		PIN_SHA="$(git -C studwork rev-parse --verify "$P_REF^{commit}" 2>/dev/null)" || die "ref $P_REF does not exist"
+	else
+		die "ref $P_REF does not exist (use a branch or full commit SHA)"
+	fi
+	git -C studwork checkout -q --detach "$PIN_SHA" || die "could not check out $P_REF"
+	# The TARGET's hook must implement the exact-SHA exception. Old refs fail closed.
+	grep -Fxq 'Guard.SCAFFOLD_REF_CAPABILITY = 1' studwork/tools/lune/guardrails.luau 2>/dev/null ||
+		die "ref $P_REF does not support the initial --ref pin guard; choose a newer ref"
+	P_TAG="$PIN_SHA"
+else
+	git -C studwork rev-parse -q --verify "refs/tags/$P_TAG" >/dev/null ||
+		die "tag $P_TAG does not exist in $SUB_URL (tags: $(git -C studwork tag -l 'v*' | tail -5 | tr '\n' ' '))"
+	git -C studwork checkout -q --detach "refs/tags/$P_TAG" || die "could not check out $P_TAG"
+fi
 [ -d studwork/templates/single-game ] || die "StudWork $P_TAG predates single-game projects (v1.5.0): pick a newer --tag"
 [ -x studwork/tools/new-game ] || die "studwork/tools/new-game is missing at $P_TAG"
 
@@ -160,7 +197,12 @@ fi
 
 echo "== first commit (through .githooks/pre-commit: lint + tests)"
 git add -A
-git commit -q -m "New StudWork single-game project: $P_NAME (StudWork $P_TAG)" ||
-	die "the first commit failed (see the hook output above)"
+if [ -n "$P_REF" ]; then
+	STUDWORK_SCAFFOLD_REF="$PIN_SHA" git commit -q -m "New StudWork single-game project: $P_NAME (StudWork $P_TAG)" ||
+		die "the first commit failed (see the hook output above)"
+else
+	git commit -q -m "New StudWork single-game project: $P_NAME (StudWork $P_TAG)" ||
+		die "the first commit failed (see the hook output above)"
+fi
 OK=1
 echo "new-project: created $P_PATH ($P_NAME, StudWork $P_TAG). Next: cd $P_PATH && tools/doctor && tools/dev"
