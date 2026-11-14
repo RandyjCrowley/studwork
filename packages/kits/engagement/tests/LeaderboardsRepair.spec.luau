@@ -279,6 +279,37 @@ describe("earliest permanent discovery repair", function()
 		expect(select(2, w.stores.b1.get("88"))).toBe(100)
 		expect(w.backend.values["Leaderboards/r"]).toEqual(directory)
 	end)
+	it("revisits every historical member across slices, including already clean users", function()
+		local w = setup(1)
+		local writer = w.worker()
+		local stale, visits = {}, {}
+		for id = 1, 120 do
+			expect(writer.write(w.job(id, id, 1))).toBe(true)
+			stale[tostring(id)] = -1
+			w.h.clock += 61
+		end
+		w.h:orderedStore("Leaderboards", "b1").seed(stale)
+		local reader = w.worker({
+			update = w.backend.update,
+			get = function(key)
+				if string.sub(key, 1, #"Leaderboards/t/") == "Leaderboards/t/" then
+					visits[key] = (visits[key] or 0) + 1
+				end
+				return w.backend.get(key)
+			end,
+		})
+		sweep(w, reader, 120)
+		for id = 1, 120 do
+			expect(select(2, w.stores.b1.get(tostring(id)))).toBe(id)
+			w.h.clock += 61
+		end
+		local before = table.clone(visits)
+		sweep(w, reader, 120)
+		for id = 1, 120 do
+			local key = "Leaderboards/t/" .. id
+			expect(visits[key] > before[key]).toBe(true)
+		end
+	end)
 	it("100 boards resume suboperations across 32-attempt slices and repeated clean sweeps", function()
 		local w = setup(100)
 		local writer = w.worker()
