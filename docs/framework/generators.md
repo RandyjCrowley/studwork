@@ -200,3 +200,41 @@ name is needed: `tools/make-module <Name> [--net]` writes `modules/<name-kebab>/
 root `default.project.json`, `tools/make-screen <Screen>` writes `src/client/Screens/<Screen>.luau`,
 `tools/sync-projects` covers the root `*.project.json` files, and `tools/new-game` refuses (start
 another game with `tools/new-project`). The templates come from `studwork/templates/`.
+
+## v1.9.0 generator fixes (design contract; implementation pending)
+
+- `make-module` takes its framework range from the checkout's `StudWork.VERSION`, not a
+  historical literal. It emits `^<major>.<minor>.0`; the executing checkout is authoritative
+  in core, games-repo and single-game layouts. No network lookup or "latest" dependency.
+- `make-migration` formats **only changed Luau files it wrote**: the migration, its spec,
+  module definition and any referenced version-owner file it actually changed. It must not
+  format the module directory, generated Blink Net files or unrelated siblings. Resolve the
+  section name from evaluated `data.key` when it is a reference. If it cannot resolve a key,
+  identify the original expression in the header as unresolved, never print a false `?`
+  section name. Existing fail-before-write version/mapping rules remain in force.
+- `sync-projects` removes stale `client` nodes it owns after that client folder is deleted,
+  including locally generated modules and GameModule, not only discovered kit entries. It
+  preserves manual unrelated nodes and ordering; a second run is byte-identical. Remove a
+  node only when its normalized path is exactly the missing conventional client folder.
+- `new-project` accepts **either** `--tag vX.Y.Z` **or** `--ref <branch|commit>`, never both.
+  The default remains the executing checkout's release tag. `--ref` resolves to a commit and
+  creates a detached submodule pin for scratch development; no tag is invented. Fetch only
+  from the supplied repository URL, reject option-looking/control-character/empty refs and
+  ambiguous names, and use argument-safe git calls. Missing refs fail before scaffolding.
+  A development pin still fails the existing tagged-framework publishing guard: this flag
+  does not relax lint, publish or doctor. Creation's first hook must not be bypassed; an
+  explicit development-pin validation mode may suppress **only** the tag requirement for
+  that initial scratch commit (not regular project lint/hooks): an ephemeral
+  `STUDWORK_SCAFFOLD_REF=<resolved SHA>` must match a clean submodule HEAD, and the new project
+  must have neither HEAD nor any refs. A dirty submodule or existing project never qualifies.
+  Unsupported older revisions fail explicitly; no fallback bypass. The tool must report that
+  limitation and the pinned SHA, and test it. Do not silently disable hooks in the project.
+- Both new-game's nested output and new-project's final output must recommend single-game
+  commands without a game argument: `tools/doctor`, `tools/dev`. Use the actual generated
+  module's lowercase console prefix when recommending console commands. Test the entire
+  output, not merely its last line.
+
+Specs exercise byte-preserved Net files, referenced keys/versions, deleted mappings and
+re-runs in core, games-repo and single-game layouts as applicable. Subprocess fixtures must
+remove inherited repository-targeting GIT_* environment variables before creating nested
+repositories. Generated specs remain nocheck for the reason in [testing.md](testing.md).

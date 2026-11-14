@@ -95,3 +95,9 @@ for both templates and placeholders. The returned connection has `Disconnect()` 
 `Invalidate()`; changes coalesce into the next lifecycle render. Registration order is stable.
 Errors retain a sanitized partial visual; destroyed or empty geometry receives a safe primitive
 fallback. Scripts, movers and external references are stripped before parenting.
+
+## v1.9.0 display options (implementation pending)
+
+facingYaw and slot DisplayYaw provide local degree corrections. labels=false disables kit
+ItemLabel creation; labels.maxDistance and labels.size width/height tune its existing defaults.
+See [module-api §25.3](../../../../docs/framework/module-api.md#253-rarity-and-plot-presentation-added-in-190).

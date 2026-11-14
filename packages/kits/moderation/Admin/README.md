@@ -21,3 +21,10 @@ extensions, the `run`/`fetch`/`panelOpen` actions, built-in actions, replication
 `server/Check.luau` (config, ActionDef and TabDef checks), `server/Panel/init.luau` (the React
 panel, cloned into staff PlayerGuis only) and `server/Panel/State.luau` (its pure view state),
 `client/init.luau`. Specs: `packages/kits/moderation/tests/Admin*.spec.luau`.
+
+## v1.9.0 generic console policy (implementation pending)
+
+Admin consumes ctx.console.setAuthorizer and adds framework.console permission (owner/admin
+by default). Framework code never names this module. Its flag off restores the legacy rule;
+unresolved roles while on fail closed. See
+[module-api §25.6](../../../../docs/framework/module-api.md#256-generic-console-authorization-added-in-190).

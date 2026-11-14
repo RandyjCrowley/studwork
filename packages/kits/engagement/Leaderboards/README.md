@@ -13,3 +13,10 @@ Files: `server/init.luau` (the part: stores, shared top N with the reader lease,
 `client/State.luau` (pure readers), `client/Views.luau` (React: the screen and the single board view).
 Specs: `packages/kits/engagement/tests/Leaderboards*.spec.luau`, `client/State.spec.luau`,
 `packages/ui/Leaderboard.spec.luau`.
+
+## v1.9.0 precision/ties (implementation pending)
+
+Optional tieBreak="earliest" keeps server achievement time through saves/retries and drains
+complete boundary ties; the default remains userId. UI format="centiseconds" reads hundredths.
+All-time max means better by order (smaller on asc), not always larger. See
+[module-api §25.2](../../../../docs/framework/module-api.md#252-leaderboards-and-complete-boundary-ties-added-in-190).

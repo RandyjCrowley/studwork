@@ -433,3 +433,17 @@ registers the default `Odds`, `Inventory` and `Mailbox` screens ([theme guide](t
 v1.8.0 kits add the widgets `"Quests.tracker"`, `"Quests.button"`, `"Goals.goal"`, `"Carry.status"`
 and `"Companions.open"`, and the screens `"Quests"`, `"Companions"`, `"Codes"`, `"Settings"`,
 `"ModerationNotice"` and `"Report"`.
+
+## v1.9.0 additions (design contract; implementation pending)
+
+- Rarity: server API MAX_LUCK is the roll math's cap, currently 100.
+- Inventory/Mail: top-level itemRenames normalize existing copies/queued core_gift ids without
+  changing uid or paid tags; only the owning kit writes its saved section.
+- Leaderboards: optional board tieBreak defaults userId; earliest persists achievement times
+  and scans complete boundary ties before publishing. Public replicated row shape is unchanged.
+- Plot: facingYaw config and slot DisplayYaw (local degrees); labels=false or a distance/size
+  config. Decorators still precede sanitized bounds placement.
+- Admin: consumes the framework's generic authorizer hook, with framework.console permission
+  for owner/admin by default. It does not become a framework dependency.
+
+Exact types and compatibility rules: [module-api §25](module-api.md#25-additions-in-v190-added-in-190-save-renames-precise-boards-configurable-presentation-and-generic-authorization).

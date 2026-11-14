@@ -155,3 +155,11 @@ client-guessed odds for a Robux purchase if the server applies luck; send the se
 - Keep the bottom-right (jump/thumbstick area on touch) and bottom-left free of HUD elements.
 - Test in the Device Simulator on a small phone in landscape and portrait, plus a tablet.
 - Open/close each screen repeatedly; `root:unmount()` must leave no ScreenGui or connections.
+
+## v1.9.0 presentation contract (implementation pending)
+
+Leaderboard accepts format="centiseconds" (m:ss.cc, value in hundredths). ToastHost retains
+size and gains width/maxWidth/maxPending plus automatic modal holds and optional named-screen
+holds. HUD configuration passes these props through without replacing its layout. During a
+hold lifetimes pause; teardown cancels timers/subscriptions and clears the queue. Exact types,
+defaults and screen/modal lifecycle: [module-api §25](../../docs/framework/module-api.md#254-hud-toast-placement-and-modal-lifecycle-added-in-190).

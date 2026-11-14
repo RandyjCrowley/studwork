@@ -44,3 +44,8 @@ Real StudWork module (v1.3.0). Definition: `module.luau`; server part:
 
 Client: `StudWork.use(Rarity).actions.roll(tableId)`. Tests: `h:action(p, Rarity, "roll", ...)`.
 v1.3.1 (R19): replaces the framework Blink event `RequestRoll`.
+
+## v1.9.0 public cap (implementation pending)
+
+The server API exposes MAX_LUCK directly from RollMath (currently 100); no odds/disclosure
+rules change. See [module-api §25.3](../../../../docs/framework/module-api.md#253-rarity-and-plot-presentation-added-in-190).

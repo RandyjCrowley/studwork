@@ -293,3 +293,27 @@ assumes; open problems are in [known-issues.md](known-issues.md) (O14 to O45).
     - [ ] Voice mute through `AudioDeviceInput` access lists.
     - [ ] Text mute: `TextSource.CanSend` under platform-integrated chat.
     - [ ] The staff panel and the report screen on a phone.
+
+## v1.9.0 planned checks (not yet verified)
+
+- [ ] Custom bottom-centre 300px toasts through the real HUD at 667×375, plus 1280×720,
+  1920×1080 and 768×1024; safe-area controls and menu buttons remain clear. Repeat at
+  CoreUIScale 0.8/1/1.2. Offline uifit fixtures must pin the actual component expressions.
+- [ ] Show a toast, open a UI.Modal, push another toast, wait beyond duration, close it:
+  the first retains remaining lifetime and the second starts its full lifetime afterwards.
+  Repeat with two mounted modals, a named custom screen, rapid open/close and HUD remount.
+- [ ] A centisecond asc board displays exact hundredths, including a minute rollover; two
+  equal values show the earlier server-recorded achievement first, and a boundary tie is not
+  truncated before sorting. Cross-server persistence is simulated, not proved by a screenshot.
+- [ ] Plot slot DisplayYaw=180 faces the opposite direction; compare 0 with a decorator active.
+  labels=false creates no kit ItemLabel; short maxDistance and custom size take effect.
+- [ ] With the configured Studio staff bypass disabled by the registered authorizer, a real
+  non-admin Player is refused by a framework-owned command; the trusted nil command bar
+  alone is not evidence. Authorized owner/admin works; Admin absent/flag off uses fallback.
+- [ ] No new errors or warnings outside the expected unpublished-place list. No live service
+  request, badge, notification or persistent write is authorized by this checklist.
+
+Studio MCP does not set an exact phone viewport. Use source-pinned uifit checks at 667×375
+for automated evidence; a human Device Emulator check and touch/gamepad inspection remain
+explicitly outstanding until performed. Record screenshot sizes rather than labelling an
+arbitrary Studio window as a 667×375 capture.

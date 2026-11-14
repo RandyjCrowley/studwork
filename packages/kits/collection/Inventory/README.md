@@ -28,3 +28,9 @@ property test in `Gift.spec.luau`). Integration tests: `../tests/Collection.spec
 
 Client: `StudWork.use(Inventory).actions.gift(toUserId, uid)`. Tests: `h:action(p, Inventory, "gift", ...)`.
 v1.3.1 (R19): replaces the framework Blink event `RequestGift`.
+
+## v1.9.0 load contract (implementation pending)
+
+Top-level GameConfig.itemRenames rewrites existing copy itemIds after migrations and before
+sanitize, without remove/add, new uid, acquisition-time changes or paid-tag loss. See
+[module-api §25.1](../../../../docs/framework/module-api.md#251-item-id-renames-and-the-load-transform-added-in-190).

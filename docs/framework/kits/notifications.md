@@ -133,7 +133,7 @@ is missing. No key, URL or secret value goes in the repo.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `messageId` | required | the notification string's asset id from the Creator Dashboard (Engagement > Notifications): letters, digits and dashes, at most 64 characters (anything else, such as a stray space, is a template error at boot: a warning, and the template is ignored). `""` is a placeholder: allowed, scheduled and limited as usual, never sent (`send` answers `(false, "placeholder")` after the recipient's limits; a due placeholder entry is cleared without a send or a count). Every placeholder is named in one log line at boot (`placeholder templates (messageId = ""): <keys>: ...`; a log line, not a warning, so a game in development boots clean), and once more as a warning on its first use |
+| `messageId` | required | the notification string's asset id from the Creator Dashboard (Engagement > Notifications): letters, digits and dashes, at most 64 characters (anything else, such as a stray space, is a template error at boot: a warning, and the template is ignored). `""` is a placeholder: allowed, scheduled and limited as usual, never sent (`send` answers `(false, "placeholder")` after the recipient's limits; a due placeholder entry is cleared without a send or a count). Every placeholder is named in one log line at boot (`placeholder templates (messageId = ""): <keys>: ...`; a log line, not a warning, so a game in development boots clean), and once more as an info line on its first use |
 | `params` | `{}` | the parameters the string uses: `{ [name] = "string" | "userId" }` (a `userId` parameter is a `{userId-...}` mention; a plain list of names means all `"string"`). Names are words of at most 32 characters |
 | `category` | the key | Open Cloud `analyticsData.category` |
 | `launch` | `true` | include launch data so the join is attributed (`LaunchedFrom` signal, analytics) |
@@ -357,7 +357,7 @@ and, at most once per player per UTC day (`lastLaunchDay`), the analytics event
 |---|---|
 | Secret missing, HTTP requests disabled, Studio local playtest without a local secret | one log line on the first send or due entry that needs it, `send` -> `(false, "no_secret")`, no error, gameplay unchanged |
 | Secret not allowed for the module in `ServerConfig.openCloud` | one log line naming the missing entry, `(false, "not_allowed")`, no request made |
-| Placeholder `messageId = ""` | limits and scheduling run as usual, nothing sent, `(false, "placeholder")`; named in one log line at boot, then one warning per server on first use |
+| Placeholder `messageId = ""` | limits and scheduling run as usual, nothing sent, `(false, "placeholder")`; named in one log line at boot, then one info line per server on first use |
 | Open Cloud 429 / 5xx / network | the entry goes (back) on the due list with its attempt count and backoff; `send` returns `(true, "queued")`; after the last attempt, analytics `NotificationFailed` |
 | Open Cloud 4xx (bad message id, not eligible) | not retried, `(false, "refused")`, analytics `NotificationFailed` |
 | MemoryStore over this server's request budget or throttled | the poll skips a round (the due list keeps); `schedule` returns `(false, "store_busy")` |
@@ -448,3 +448,70 @@ for another server. A game that sends many notifications from servers with few p
 The real Open Cloud response shapes and error codes, whether a non-opted-in recipient gives an
 error or a silent success, actual delivery, the launch data round trip (`GetJoinData`), and the
 prompt's look. These are on the live checklist in [manual-qa.md](../../manual-qa.md).
+
+## v1.9.0 accepted-send safety (design contract; implementation pending)
+
+The protocol in [module-api §25.7](../module-api.md#257-memorystore-unit-reservations-added-in-190)
+supplements the pre-v1.9.0 steps above. A local budget check alone is not a durability guarantee:
+Roblox can refuse a write even with reserved local units. A successful HTTP request must never
+be retried just because ledger recording or due cleanup failed.
+
+**Frozen protocol:** each scheduled generation has a stable opaque `generation` (a replacement
+schedule creates a new one; retries keep it). Legacy entries acquire a generation atomically
+when claimed. Claims compare the read generation, not merely key/dueAt, so a stale read cannot
+claim a replacement. Use one module-owned durable shared record `n/<userId>` holding bounded
+live generation intents and conservative recipient limit facts. Before POST, atomically install
+`{generation, token, state="sending", at, staleAt, templateKey}` and reserve the recipient's
+limit slot there. Only the fresh token's current process may issue that request, exactly once;
+a per-generation in-flight guard prevents overlapping local poll/send tasks;
+an existing sending/sent intent is never permission to POST. All pollers and immediate sends
+consult this record, even after the MemoryStore lease expires. Reuse the same token across
+ambiguous shared-store write retries; never put HTTP inside a store transform. The transform
+must reset every decision local on each invocation, and validate the **returned** winner.
+A failed/ambiguous pre-send write does not send; reconciliation with the same token may finish
+it while that process still knows it has not posted.
+
+On 2xx, immediately mark the token accepted in process memory, queue **record-only** work,
+and fire Sent once. Retry the idempotent durable `state="sent"` transition, ledger commit and
+generation-checked due cleanup on later polls with fresh reservations. Never release the
+recipient's conservative limit reservation until recording resolves. These retries must not
+invoke request again, even if both post-send stores remain unavailable past leaseSeconds.
+A different server seeing `sending` also suppresses the generation. Record commits count a
+generation once using the original acceptedAt, not each retry's wall clock. Compare generation
+on cleanup: completion of an old request cannot remove a replacement schedule (the old O10
+race must not be made worse). Retain intents until their due entries cannot legally send:
+`now > staleAt`, plus successful generation-specific removal; expired entries are checked for
+staleness **before** consulting or creating intents. Limit facts retain the longest daily/gap/
+template cooldown horizon. Cap per-recipient intents to `schedule.maxPerPlayer` plus one
+immediate attempt; over cap refuse with store_busy, never evict an uncertain live intent.
+
+A definitive non-429 4xx terminates without retry; a received 429 or 5xx may transition this
+same generation to retryable only after that response is durably recorded (the existing
+Sender classification), with a fresh attempt token on the next scheduled retry. A transport
+timeout with unknown acceptance is **uncertain**, not safe to replay. Missing secret, local
+HTTP budget refusal or other proved pre-request refusal may release the intent without
+counting a send. The durable recipient gate merges the current MemoryStore ledger's more
+restrictive day/count/gap/template facts on first use; never reset existing limits on upgrade.
+Concurrent generations share this recipient gate; an uncertain one conservatively consumes
+its limit slot. No direct DataStore access or foreign-module key is allowed.
+
+**Delivery trade-off:** durable intent before POST prevents replay after a known success even
+if the server dies before the acknowledgement write. A crash after intent but before POST,
+or an ambiguous timeout, may instead **lose** a notification. There is no automatic takeover
+of an uncertain intent; a lease expiry is not proof of non-delivery. This is at-most-once
+attempt behaviour in that crash window, **not exactly-once delivery**. A 5xx retry can still
+repeat an externally accepted operation that returned no 2xx; no end-to-end provider
+idempotency is assumed. This intentionally replaces the old claim that every crash window
+is at-least-once. The availability trade-off needs design approval before implementation.
+
+Reserve local units before a poll and reduce its batch to fit the zero-player base budget.
+The one-row nominal path is 11 MemoryStore units (§25.7); shared reads/writes additionally
+consume standard DataStore budget and may fail independently. Skip before range/claim if
+headroom cannot cover claim/reserve/record. Retry-only acknowledgement work has priority over
+new sends. Reserved units do not guarantee retry success or bypass memory-byte limits.
+
+**Regression evidence required:** one player schedules for +600 s and leaves; process due on
+an empty server; advance another 900 s in 1 s frames; exactly one fake request. Repeat with
+post-2xx ledger and due writes failing beyond a lease, with a second poller, with the first
+server stopped after POST, a replacement generation, shared transform conflicts, and a
+pre-POST crash (zero requests, documented loss). No real requests or secrets are used.

@@ -105,8 +105,9 @@ total or best in `values`, this period's in `periods`. Every store write sends t
 crash can't count twice. The kit never calls `increment`.
 
 - **All-time boards:** `ctx.data.ordered(boardId)` (§23.3). `max` and `sum` write
-  `update(userId, function(old) return math.max(old or 0, value) end)` (keeps the larger, so two
-  servers can't lower a best and a stale re-send can't undo a newer total); `set` writes
+  `update`: `max` keeps the better value by board `order` (larger on `desc`, smaller on
+  `asc`), while `sum` keeps the larger absolute total regardless of `order`. Thus two servers
+  cannot worsen a best, and a stale re-send cannot undo a newer total; `set` writes
   `set(userId, value)`.
 - **Daily and weekly boards:** `ctx.data.sortedMap(boardId .. "/" .. periodId .. "/" .. shard)`
   (§23.4), `shard = userId % shards`, key = user id, sort key = value, item value
@@ -255,3 +256,19 @@ with and without their modules (boot error); many sim servers keep the top map n
 
 Real OrderedDataStore and MemoryStore throttling under load, name lookup latency, the 3D
 board's look on devices. Live checklist: [manual-qa.md](../../manual-qa.md), "New in v1.7.0".
+
+## v1.9.0 precision and ties (design contract; implementation pending)
+
+Board config gains `tieBreak = "userId" | "earliest"` (default userId); the module gains
+`tieScanLimit = 1000` (100..10000). See [module-api §25.2](../module-api.md#252-leaderboards-and-complete-boundary-ties-added-in-190)
+for achievement-time semantics, legacy untimed rows, durable all-time metadata, conflict
+handling and the complete-boundary scan. `earliest` costs extra metadata reads/writes and may
+retain a stale cache when a large tie exceeds the cap; it never silently publishes the wrong
+boundary subset. Equal values must survive cutToTop. All-time `max` keeps the **better value
+for order**: smaller on asc, larger on desc. It is not unconditionally math.max.
+
+`UI.Leaderboard`, `LeaderboardFormat.value` and existing client screen/surface format options
+gain `"centiseconds"`: 4523 displays `0:45.23`, 6000 displays `1:00.00`, 360000 displays
+`60:00.00`. Keep stored values in centiseconds without packing time into low digits. Public
+rows and the client's state readers stay unchanged. Ties are ordered by recorded server time,
+then userId; clocks are not a globally synchronized event sequencer.

@@ -196,3 +196,13 @@ tools/lint
 tools/typecheck
 tools/test
 ```
+
+## Why generated specs are `--!nocheck`
+
+Specs are loaded by the Lune testkit, not mapped into a game's Rojo sourcemap. Consequently
+luau-lsp cannot resolve some legitimate `script.Parent` requires in those files and does not
+know the injected describe/it/expect globals. The generator uses `--!nocheck` for the spec
+only; this is not permission to remove strict checking from production code. A handwritten
+strict spec can cast an unresolved require as `(require :: any)(...)` and supply test globals'
+types. Either way `tools/test` still executes the spec and its assertions; nocheck is not a
+skip. Always replace generated placeholder migration assertions with real old-save cases.

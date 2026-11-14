@@ -1188,3 +1188,53 @@ these pages before relying on a limit.
   no init ordering and an `isEnabled` guard the game doesn't need. A named kit the template doesn't
   refer to gets a ref line in the block's own style; a kit added only as another kit's dependency
   keeps the template's place.
+
+## v1.9.0: cleanup contracts (design phase)
+
+- **Types before implementation; no kit-specific framework branches.** The additive contract is
+  [module-api §25](framework/module-api.md#25-additions-in-v190-added-in-190-save-renames-precise-boards-configurable-presentation-and-generic-authorization).
+  A module-local beforeSanitize hook runs after migrations; public itemRenames is configuration,
+  not authority to reach another section. Rewriting an existing copy in place preserves uid and
+  paid tags; remove/add would regenerate identity and collide with paid-grant checks. Mail
+  normalizes only its reserved gift payload at every consumption boundary, not arbitrary ids.
+- **Plain numeric indexes, canonical metadata, complete ties.** OrderedDataStore accepts integer
+  values and has neither metadata nor versioning; GetSortedAsync is paged (maximum 100 per page):
+  https://create.roblox.com/docs/reference/engine/classes/OrderedDataStore.
+  Packing time into low digits would narrow or overflow existing values, so earliest is opt-in
+  with separate durable metadata and a repairable numeric index. It is eventually consistent,
+  not an atomic two-store write. A page-local re-sort loses ties at the cutoff: drain the whole
+  boundary or fail the refresh and keep a complete old cache. Sorted-map exclusive key/sortKey
+  bounds support the same rule on sharded periodic boards:
+  https://create.roblox.com/docs/reference/engine/classes/MemoryStoreSortedMap.
+- **A read is not a write.** shared.get calls GetAsync without local caching, retains tombstone
+  semantics, and exposes failed versus missing. GetAsync normally caches for four seconds;
+  coordination must not mistake that cache for a fresh cross-server fact:
+  https://create.roblox.com/docs/reference/engine/classes/GlobalDataStore#GetAsync and
+  https://create.roblox.com/docs/reference/engine/classes/DataStoreGetOptions#UseCache.
+  Update transforms may re-run; no HTTP, clocks sampled anew, or irreversible effects belong
+  inside them. shared.update's existing nil-delete meaning does not change.
+- **No-resend is not exactly-once delivery.** A local success set fixes one process, but another
+  poller or a crash loses it. Unit reservations prevent sibling calls spending local completion
+  headroom; they cannot prevent platform failure. The proposed durable pre-send intent fences
+  every poller, and post-success work retries recording only. That trades a possible lost send
+  after a pre-POST crash/unknown timeout for no replay after a 2xx. The availability decision is
+  explicitly pending design approval. Roblox documents a per-experience daily recipient limit,
+  not a substitute for an application idempotency protocol:
+  https://create.roblox.com/docs/cloud/guides/experience-notifications.
+- **Authorization is injected and fail-closed.** One module registers a synchronous policy;
+  false denies, nil falls back, errors/yields deny. It replaces framework command allow-list
+  checks rather than layering a veto after a role grant. Framework code holds only a callback.
+  The consuming Admin kit's framework.console permission is broad owner/admin authority, not
+  "any staff". A nil server-console caller remains trusted; no new remote is introduced.
+- **Toast lifetimes belong to visibility.** Modal instances own independent lifecycle tokens;
+  a named-screen list handles custom dialogs. Hold visibility and time, not merely new pushes,
+  and clean up subscriptions/timers on unmount. Keep existing custom HUD element handoff.
+  Offline 667×375 checks pin source expressions; they do not replace Device Emulator evidence.
+- **Generators change what they own.** Format written files, not an enclosing module's Blink
+  output. Resolve data.key by the existing evaluator. A deleted conventional client mapping
+  is removable only when its path proves ownership. New-project's development --ref mode
+  resolves a detached commit and never weakens normal tagged-framework publication checks;
+  any initial-commit exception is exact-SHA scoped, ephemeral, and only for a brand-new repo.
+
+Reference text was checked in Roblox's public creator-docs sources for the linked pages.
+No live platform behaviour or performance result is claimed by this design commit.

@@ -13,3 +13,11 @@ ledger, claims, retries, poll), and the pure rules `Templates`, `Ledger`, `Quiet
 (each with its spec in `../tests/NotificationsRules.spec.luau`). Client files: `init.luau` and `OptIn.luau`
 (the seam over `ExperienceNotificationService`). Specs: `../tests/Notifications{Rules,Kit,Sim}.spec.luau`,
 everything mocked (no Roblox call).
+
+## v1.9.0 accepted-send safety (implementation pending)
+
+Reserve local claim/reserve/record units before polling. Durable generation intents suppress
+replay; after 2xx retry only acknowledgement/cleanup, never HTTP. A pre-POST crash can lose a
+send; this is not exactly-once delivery. The proposed availability trade-off requires design
+approval. Placeholder first-use messages are info lines, not warnings. See
+[Notifications design](../../../../docs/framework/kits/notifications.md#v190-accepted-send-safety-design-contract-implementation-pending).

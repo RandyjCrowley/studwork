@@ -1225,3 +1225,33 @@ Real `BanAsync` and its ban modal on join, alt-account propagation and device bl
 a real group; voice mute through `AudioDeviceInput` access lists; `TextSource.CanSend` under
 platform-integrated chat; the panel's feel on a phone. These go on the live checklist in
 [manual-qa.md](../../manual-qa.md) (entries proposed in the pending file).
+
+## v1.9.0 shared reads and framework console (design contract; implementation pending)
+
+The proposals in §24.6 are frozen in [module-api §25.5–§25.6](../module-api.md#255-read-only-durable-shared-reads-added-in-190).
+`ctx.data.shared.get` is a read, never an update returning old; failure is distinct from a
+missing key. Existing audit paging, caching and limits still matter.
+
+Admin registers through the generic `ctx.console.setAuthorizer` hook; no framework code names
+Admin. A new `framework.console` permission defaults to owner/admin only. With Admin enabled
+and its flag on, that permission grants broad framework console power; unresolved roles fail
+closed. With Admin absent or its flag off, the existing ServerConfig.admins rule applies.
+The trusted server command bar has no player caller and stays trusted. This is not a new
+remote, audit sink or rate-limit implementation. Existing moderation-specific commands retain
+their own fine-grained checks; modules can explicitly register an adminOnly console command.
+
+### A module-owned command using the shared gate (v1.9.0 design)
+
+```lua
+function part.init(ctx)
+    ctx.console.register("inspect", function(player)
+        -- Dispatcher has checked the registered generic policy for this player.
+        return "inspection allowed"
+    end, "inspect: privileged inspection", { adminOnly = true })
+end
+```
+
+Alternatively a server-side non-console operation can test `ctx.framework.isAdmin(player)`.
+Do not install another authorizer here when Admin is enabled: Admin already owns the single
+hook. Set explicit server-only staff users/roles, or a group rule whose role grants
+framework.console. Changing a role remains subject to the existing session/cache policy.

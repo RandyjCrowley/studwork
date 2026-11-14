@@ -71,3 +71,15 @@ returns `display`'s `(ok, reason?)` / `clearDisplay`'s boolean.
 ## Save data
 
 Section `plot`: `{ displayed = { [slotId] = uid } }`. Plot is its only writer.
+
+## v1.9.0 facing and labels (design contract; implementation pending)
+
+`config.Plot.facingYaw = 0` is a finite local yaw correction in degrees. A slot's finite
+`DisplayYaw` attribute overrides it. Zero keeps the slot's orientation; 180 turns its display
+around. Placement remains on the slot's top surface after decorators and their safety pass.
+
+`config.Plot.labels = false` suppresses kit ItemLabel creation. Otherwise use
+`labels = { maxDistance = 25, size = { width = 140, height = 24 } }` to reduce clutter;
+omitted fields default to 80 studs and 160×28 px. Values must be finite and positive. This
+does not implement nearest-N fading or delete a decorator's custom label. Full contract:
+[module-api §25.3](../module-api.md#253-rarity-and-plot-presentation-added-in-190).

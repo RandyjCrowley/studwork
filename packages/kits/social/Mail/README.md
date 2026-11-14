@@ -169,3 +169,9 @@ receiver's `seen`/`box` turns it into a duplicate.
 - Queue cap: 1000 messages per profile (`MAX_MESSAGE_QUEUE`); `MessageAsync` fails beyond that.
 - Delivery timing: queued messages arrive right after load; new ones on the owner's next save
   (other servers are pinged over MessagingService; in this server Mail nudges a save).
+
+## v1.9.0 gift-id renames (implementation pending)
+
+Mail normalizes only core_gift payload.item.itemId from GameConfig.itemRenames in saved
+queues and at receive/claim/return boundaries. Identity/dedupe and source remain unchanged;
+paid gifts remain forbidden. See [module-api §25.1](../../../../docs/framework/module-api.md#251-item-id-renames-and-the-load-transform-added-in-190).

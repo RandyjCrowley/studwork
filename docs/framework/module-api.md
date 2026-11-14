@@ -1595,3 +1595,286 @@ end
   the key). A `get` backed by `GetAsync` (cached briefly, budgeted like sorted maps) would let a
   module read a shared key without writing it; the moderation kit works around it with sorted-map
   indexes and rate-limited audit reads.
+
+## 25. Additions in v1.9.0 (added in 1.9.0: save renames, precise boards, configurable presentation and generic authorization)
+
+**Design contract; implementation pending.** This section freezes the additive v1.9.0 surfaces.
+Earlier sections remain valid; §24.6's proposals are specified here. No new kit, remote, purchase
+capability or permission to write another module's section is introduced. Kit-specific behaviour
+is documented here for coordination and on the linked kit pages; framework implementations
+must not name or require any kit.
+
+### 25.1 Item-id renames and the load transform (added in 1.9.0)
+
+```lua
+type ItemRenames = { [string]: string }
+GameConfig.itemRenames = { old_token = "new_token" } -- optional; default {}
+ctx.gameConfig.itemRenames                         -- frozen ItemRenames, default {}
+
+type DataLoadInfo = {
+    gameConfig: { gameId: string, items: { any }, itemRenames: ItemRenames },
+}
+-- Optional field on a module's data definition:
+data.beforeSanitize = function(section: any, info: DataLoadInfo): any
+    return section
+end
+```
+
+- Boot validates a dictionary of non-empty string ids: every target is declared in `items`, no
+  source remains declared, no source equals its target, and no target is itself a source (no
+  chains or cycles). Many old ids may map to one new id: **copies never merge**. A malformed
+  map is a boot error even when no consuming module is enabled. The framework validates ids,
+  not kit save shapes; `Items.get(oldId)` does not become an alias.
+- Load order is framework migration → module migrations → default reconciliation → optional
+  `beforeSanitize(section, info)` → existing `sanitize(section)` → freeze/commit → loaded
+  callbacks. The new callback is non-yielding, may mutate only its working section, must return
+  a table, and has no transaction, network or storage access. Failure/yield aborts the entire
+  load without writing. Existing one-argument sanitizers are called exactly as before.
+- The info table is a frozen copy of only the listed public config fields, not the runtime or
+  server config. The hook also runs for a defaulted section and on every later load; it must
+  be idempotent. A legacy import performed later is not silently transformed by this hook.
+- Inventory's hook rewrites **only** `instance.itemId`, before its sanitizer. It keeps uid,
+  acquiredAt, mutation, meta, source and unknown extra fields byte-for-byte for well-formed
+  copies. It never removes/re-adds a copy, runs grant hooks, consumes capacity or regenerates
+  identity. In particular `paid:` and `paidcur:` remain intact; public grant restrictions do
+  not change. Unmapped unknown ids retain the existing preservation behaviour.
+- Mail maps `core_gift`'s `payload.item.itemId` in its own persisted outbox, held box and dead
+  letters, and at the receive/claim boundary for messages already in the platform queue or
+  escrow. It normalizes a copy before validation, including returned gifts; no foreign section
+  or platform queue is edited. Message ids, escrow keys, dedupe, metadata and source are
+  unchanged. Other mail kinds are untouched. This is renaming, **not** permission to mail a
+  paid copy: a paid-tagged incoming gift is refused/held for diagnosis, never granted as free.
+- Keep historical direct mappings while old saves or mail can arrive; when renaming a target
+  again, flatten every historical source to the newest declared id. Games still migrate their
+  own item-id fields in their own section. No Inventory data-version bump is required solely
+  for a config-driven rewrite of the same shape.
+
+### 25.2 Leaderboards and complete boundary ties (added in 1.9.0)
+
+```lua
+-- config.Leaderboards.boards[boardId], both fields optional:
+tieBreak = "earliest" -- "userId" (default) | "earliest"
+-- config.Leaderboards, optional reliability cap:
+tieScanLimit = 1000   -- integer 100..10000; total candidate rows in one refresh
+-- UI.Leaderboard props and the kit client's existing format options:
+format = "centiseconds" -- also retains "number" and "time"
+
+-- Additive method on ctx.data.ordered(name); existing top is unchanged:
+store.topWithTies(count: number, order: "asc" | "desc", minValue: number?,
+    maxValue: number?, maxRows: number?) -> (boolean, { { key: string, value: number } } | string)
+```
+
+`centiseconds` treats the value as integer hundredths of a second and displays `m:ss.cc`;
+minutes do not wrap at an hour. Finite fractions floor, negatives clamp to zero; non-finite
+values display `0:00.00`. It never scales or encodes stored board values. `time` is unchanged.
+
+For `earliest`, equal values order by ascending **server-recorded achievement time**, then
+numeric userId. Capture `at = ctx.now()` once when a submit/source observation changes the
+combined value; keep it in pending folds, the save and immutable retry jobs. Equal/no-op `max`
+submits retain the first time. `set`/`sum` retain it on a no-op and stamp a changed resulting
+value (including returning to a previously held value). Source boards measure observation,
+not an unknowable gameplay event. A retry, dirty flush or name change never re-stamps it.
+Time is Unix seconds at the supplied clock's precision, not a global sequencing service:
+clock skew or same-clock ties fall back to userId. It is consistent ordering of recorded data,
+not a promise of real-world causality across unsynchronized servers.
+
+Storage and compatibility:
+
+- Preserve numeric `values` and periodic `entry.value`; add optional achievement metadata,
+  do not replace old numbers with records. Legacy rows without a time sort after timed rows,
+  then by userId. Do not invent a historical time on load. A subsequent real value change
+  obtains a time. Public row shape stays `{rank, userId, name, value}`; timestamps stay server
+  side, never an extra client-supplied sort value.
+- Periodic maps atomically store `{v, n, at?, revision?}` with numeric sort key `v`. The
+  callback chooses value **and its associated time together**, preserving the winning value's
+  time. Snapshot jobs include period, value, time and revision; clear dirty only if all still
+  match. `max` combines by board order, `sum` writes absolute monotone totals, `set` rejects an
+  older revision. Never increment or regenerate time inside a retried callback.
+- At most 100 all-time `earliest` boards may be configured (a boot error above that opt-in
+  cap); other existing board configurations are unchanged. This bounds each user metadata record.
+- All-time OrderedDataStore values must remain plain integers. A module-owned durable shared
+  record `t/<userId>` with `boards[boardId] = {v, at?, revision}` is canonical (the short
+  key fits the module-prefixed 50-character limit even for a 24-character board id); write it atomically first,
+  then idempotently repair/write the numeric ordered index from the **returned winner**, not
+  the submitting job. Revisions order immutable jobs by `(observedAt, serverNonce, sequence)`;
+  sequence is monotone within a server, nonce distinguishes servers, and a resend uses the
+  same revision. A stale `set` job cannot replace a newer canonical revision. Metadata and
+  index are not one transaction: readers reject a mismatched row and retain the last complete
+  cache while repair retries. Missing legacy metadata is allowed as an untimed row; a failed
+  metadata read is not "missing". Existing legacy numeric entries are seeded atomically on
+  first write, preserving the better old `max`/`sum` value without fabricating its time.
+- An in-flight stale numeric write can still finish after a newer one: retain repair work and
+  re-read canonical metadata after an index write; reader-detected mismatches also enqueue
+  repair. Do not publish a value/time pair from different revisions. The board is eventually
+  consistent, not a cross-store atomic snapshot. A crashing writer can delay repair until a
+  refresh or subsequent write; the save retains the existing durability window.
+
+Fetching only N rows and sorting them is **not sufficient**: a better tie may be on the next
+page, including at a shard boundary. On `earliest` boards, all-time `topWithTies` drains pages
+until it has N candidates **and the entire Nth-value tie**, or proves exhaustion. Each page
+advance is budgeted as an ordered list request; caller errors, retries and backoff follow
+§23.3. `count` is 1..100; `maxRows` defaults to 1000, integer `count..10000`. It returns all
+boundary ties, not just N; if completeness cannot be proved within the cap, returns
+`(false, "scan_limit")`, never a truncated success. One look-ahead row may prove the boundary
+ended but is not returned. Budget/platform failures likewise return no partial result.
+
+Periodic readers use exclusive `{key,sortKey}` cursors (§23.4) to drain each shard through its
+own Nth-value tie, with one refresh-wide `tieScanLimit`. Merge complete candidates by
+`(value by order, at ascending, userId ascending)` and trim only afterwards. Equal-value rows
+must not be discarded by `cutToTop`; only a **strictly worse value** may be cut. A cap, failed
+page, repeated cursor, or conflicting metadata aborts the refresh, retains the previous
+complete cache, and backs off. All shared-cache readers adopt the same ordered rows.
+Default `userId` boards retain their existing storage/read path and tie behaviour.
+
+**Existing `max` clarified:** on an all-time `asc` board it keeps the smaller (better) value;
+on `desc` it keeps the larger. `set` means latest, not "fastest". The order is not changed by
+this addition. Details and cost knobs: [leaderboards](kits/leaderboards.md).
+
+### 25.3 Rarity and Plot presentation (added in 1.9.0)
+
+- `StudWork.use(Rarity).MAX_LUCK: number` on the **server** public API is the same constant the
+  roll math uses (currently 100), not a game-mirrored literal or a new tuning knob. It does not
+  change sanitization or disclosure. Client code continues reading server-computed odds.
+- `config.Plot.facingYaw: number?` defaults to 0 degrees, finite. A slot's optional numeric
+  `DisplayYaw` attribute overrides that default (finite, in degrees). This is a local Y-axis
+  correction relative to the slot CFrame, not a world heading and not additive to the default.
+  Apply after decorators, before final bounds placement, using
+  `slotSurface * CFrame.Angles(0, math.rad(yaw), 0)`. Zero preserves current pivot LookVector.
+- `config.Plot.labels: false | { maxDistance: number?, size: { width: number?, height: number? }? }?`
+  defaults to the existing labels (80 studs, 160×28 pixels). `false` creates no kit `ItemLabel`;
+  provided distances and dimensions are finite and positive. An omitted nested field retains
+  its default; malformed values are boot errors. Config does not remove decorator-owned labels.
+  A shorter distance or disabled labels reduces clutter; nearest-N fading is not introduced.
+  Decoration safety (anchored, non-colliding, non-querying) and uid/slot save layout are unchanged.
+
+### 25.4 HUD toast placement and modal lifecycle (added in 1.9.0)
+
+```lua
+type HudToastsConfig = {
+    position: UDim2?, anchorPoint: Vector2?, width: UDim?, maxWidth: number?,
+    maxVisible: number?, maxPending: number?, duration: number?,
+    holdWhileModal: boolean?, holdWhileOpen: { string }?,
+}
+GameConfig.client.hud = { toasts = { -- layout/widgets may be omitted
+    position = UDim2.new(0.5, 0, 1, -16), anchorPoint = Vector2.new(0.5, 1),
+    width = UDim.new(0, 300), maxVisible = 2,
+} }
+```
+
+The HUD default stays top-centre at y=96, 90% width capped at 420 px. `width` sets horizontal
+size only; stack height stays automatic. `UI.ToastHost` gains the same optional width, maxWidth,
+maxPending and hold props; existing `size` still works, and explicit `width` wins over size.X.
+Existing default/custom/off HUD forms remain valid; `{toasts=...}` means the default layout,
+and a custom layout still receives the configured `toasts` element. Mode `off` mounts nothing.
+Distances use the safe-inset HUD coordinate space. `maxWidth`, duration are finite positive;
+maxVisible is integer 1..10, maxPending integer 0..100; width/position components must be finite,
+width must resolve positive, and anchorPoint components are 0..1. Oversized widths are clamped
+to available safe width; arbitrary positions are the game's responsibility.
+
+`holdWhileModal` defaults true. **Actual mounted `UI.Modal` instances** acquire independent
+hold tokens and release them on close/unmount; closing one of two modals does not resume.
+`holdWhileOpen` additionally holds while any listed registry screen is open (including custom
+screens not using `UI.Modal`); omitted/empty lists add no screen gate. Setting holdWhileModal
+false opts out of automatic modal holds. No inference that every registered screen is modal.
+Directly mounted modals work too; custom non-UI.Modal dialogs need a named registered screen.
+No new server event or polling ticker is needed.
+
+During a hold, hide visible toasts, pause their remaining lifetime, keep incoming toasts in a
+bounded FIFO, and retain duplicate merging. They do not expire unseen. On the final release,
+resume previously visible entries with their remaining lifetime and promote queued entries
+with a full duration. Overflow drops the oldest pending entry (existing queue convention).
+Subscribe before re-reading modal/screen state so an opening race cannot be missed. Opening
+or closing on the same frame as a push must be tested. Cancel timers and every subscription
+on unmount, clear the host queue, ignore late callbacks, and start empty on remount. Modal
+replacement/re-render cannot leak tokens; release is idempotent. There is no replay across a
+HUD teardown. Test real HUD props and registry/modal flow as well as the pure queue.
+
+### 25.5 Read-only durable shared reads (added in 1.9.0)
+
+```lua
+ctx.data.shared.get(key: string) -> (boolean, any?) -- yields, false/nil = failed read
+```
+
+Same module prefix and full-key 50-character limit as `shared.update` (§19.1), including
+assertUsable and Studio fallback. Missing or tombstoned key is `(true,nil)`; a failure is
+`(false,nil)` and must not be treated as absence. Use backend `GetAsync` with caching disabled
+for cross-server coordination, not `UpdateAsync`, and return a detached frozen value.
+Use the existing bounded shared-store retry/backoff for platform failures. Never call it in
+init/start's body, a transaction, or an update transform. It never writes, refreshes a TTL,
+creates a tombstone, or reconciles a value. It consumes standard DataStore **read** budget,
+shared with player saves; no claim that it is free or a MemoryStore read. An injected older
+backend without `get` fails the read explicitly (no update fallback). Authorization changes
+still require their own invalidation/session policy; a read API is not real-time role sync.
+
+### 25.6 Generic console authorization (added in 1.9.0)
+
+```lua
+type ConsoleAuthorizer = (player: Player, command: string?) -> boolean?
+ctx.framework.isAdmin(player: Player) -> boolean
+ctx.console.setAuthorizer(authorize: ConsoleAuthorizer) -> ()
+-- Optional fourth argument, preserving every existing register call:
+ctx.console.register(command, handler, help?, { adminOnly = true })
+```
+
+One module may install one authorizer in **init** (duplicate registration, including by the
+same owner, is a boot error). It is server-only, synchronous and non-yielding. `true` allows,
+`false` denies, `nil` delegates to the legacy rule; error, yield or other result **denies**
+with a bounded diagnostic. The callback must not recursively call isAdmin or run a console
+command. The framework holds the callback, never a kit ref, name or save-field convention.
+
+`isAdmin` evaluates it with `command=nil`, without yielding or spending a staff-action limit.
+No callback, or nil: Studio allows players, live uses top-level ServerConfig.admins (and the
+existing deprecated config fallback). A callback false overrides even Studio's player bypass;
+this permits meaningful non-admin Studio tests. It never accepts a userId in place of Player.
+The engine server console (`caller=nil`) remains trusted and does not call the authorizer;
+it is not a client-accessible remote. Command strings are canonical registered keys such as
+`"data dump"`, never the raw argument line. Arguments are not exposed to authorization hooks.
+
+Framework-owned commands check the effective authorizer before handler invocation, replacing
+ad-hoc allow-list checks that could veto an authorized role. Module commands keep their
+existing handlers/permission rules unless registered with adminOnly=true; that option checks
+this same effective rule first. Refusal returns `(false,"no_permission")` from the runtime's
+console dispatcher. Existing pcall/execution result semantics are otherwise unchanged.
+A permission check is not an action counter: rate limits and audit remain the caller's job.
+
+The Admin module is a **consumer**: it registers the generic callback and a `framework.console`
+permission (default owner/admin, never helper/moderator). When enabled and its flag is on it
+returns `Admin.can(player,"framework.console")`, failing closed while roles are unresolved;
+when its flag is off it returns nil, restoring the legacy rule. The permission grants broad
+console authority, including grants/data access, not a narrower moderation role. The callback
+uses cached role facts only, not a yielding group lookup. Games opt a custom command into the
+same gate with the fourth register argument. No module needs access to top-level ServerConfig.
+
+### 25.7 MemoryStore unit reservations (added in 1.9.0)
+
+```lua
+type MemoryReservation = {
+    sortedMap: (name: string) -> SortedMapStore,
+    release: () -> (),
+}
+ctx.data.memoryBudget.reserve(units: number) -> (MemoryReservation?, string?) -- no yield
+```
+
+This is a module-scoped server-local reservation of **request units**, not durable delivery or
+an experience-wide quota. Positive integer units are removed atomically from the unreserved
+headroom (`memoryUnits` of §23.5). Failure returns `(nil,"budget")`. The ticket's sortedMap
+facade has exactly §23.4's methods, prefix, validation, retry and memory-byte limits. Calls use
+the ticket's held units; other calls cannot spend them. get/set/remove cost 1 per attempt,
+update costs 2 per attempt, range holds `count+1` before attempting (refund unused row units
+on a successful shorter response). A retry debits again and refuses rather than stealing
+units held for subsequent calls. Memory-byte limits and platform throttles still apply.
+
+Tickets are opaque, bound to the creating module/runtime, and cannot be supplied to another
+module or used after release. Release is idempotent and returns only unused units; it does not
+refund spent attempts. Held units remain held across the rolling-minute boundary and a player
+count drop; spent units age out normally. No automatic expiry while a caller yields. Release
+in a finally path; shutdown drops runtime-local tickets. This is not permission to bypass
+budgets. Existing sortedMap calls without a ticket retain their behaviour.
+
+Notifications reserves enough units **before polling** for its bounded range plus claim,
+recipient reserve and accepted-send recording/cleanup. It shrinks a poll to one candidate on
+an empty server; if even that does not fit, no range or claim is attempted. Nominal one-row
+success costs 11 units: range 2 + claim update 2 + ledger get/update 3 + record get/update 3 +
+due remove 1. Retries/expiry-conflict loops need additional units and may defer work; the ticket
+is not a promise that Roblox will accept a write. Durable no-resend intent and retry-only
+acknowledgement work are specified on the [Notifications page](kits/notifications.md).

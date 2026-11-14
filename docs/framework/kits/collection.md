@@ -150,3 +150,14 @@ ctx.tx(player, function(tx)
 	end
 end)
 ```
+
+## v1.9.0 additions (design contract; implementation pending)
+
+- Rarity's server public API gains `MAX_LUCK: number`, directly from its roll-math cap (100).
+  Read `StudWork.use(Rarity).MAX_LUCK`; do not mirror a kit-internal constant. This does not
+  authorize undisclosed paid luck or add a client roll option.
+- Top-level `GameConfig.itemRenames = { old_token = "new_token" }` rewrites Inventory copy
+  ids on load after migrations and before sanitize. It keeps identity, acquisition time,
+  mutation, metadata and paid-source tags; copies do not merge. Keep direct mappings for all
+  historical sources, and migrate your own section separately. Mail normalizes queued gifts
+  too. Validation, ordering and paid-gift safety: [module-api §25.1](../module-api.md#251-item-id-renames-and-the-load-transform-added-in-190).

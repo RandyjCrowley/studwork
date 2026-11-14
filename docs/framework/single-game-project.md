@@ -209,3 +209,18 @@ path, the identity and the first commit; then the project's own wrappers with no
 framework-status, doctor, dev `--print`, new-game refused), planted failures (type error, undefined
 global, raw remote, dirty and untagged submodule) and real commits through the hook (normal,
 partial, a mixed bump refused, the bump alone).
+
+## Trying an unreleased revision (v1.9.0 design contract; implementation pending)
+
+`tools/new-project <path> --url <repository> --ref <branch-or-commit> --no-install` is for a
+throwaway development project. `--ref` and `--tag` are mutually exclusive; without either the
+tool still selects its current release tag. The submodule is detached at the resolved commit,
+not tracking a branch and not pretending to be a release. Output records that SHA. Normal
+lint/doctor/publish still require a release tag: switch studwork to a real release and commit
+the submodule pointer before using this as a shipping project. The initial scratch commit
+runs the hook with a narrowly scoped development-pin mode, never --no-verify. Do not change
+regular hooks to tolerate untagged framework edits. See [generators](generators.md#v190-generator-fixes-design-contract-implementation-pending).
+
+For single-game projects, every printed next-step hint must omit the game name: run
+`tools/doctor && tools/dev`. Console commands instead use the generated module's lowercase
+prefix; the project folder name is not necessarily that prefix.

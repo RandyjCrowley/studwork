@@ -35,3 +35,12 @@ String keys or dense arrays only (sparse/mixed numeric keys -> strings; charm-sy
 
 ## Tests
 `Snapshot.spec.luau` (copy isolation, sanitisation, build defaults/precedence, build opts), `SectionCache.spec.luau` (identity reuse, fresh copies on version/reference change, excluded sections, stub behaviour). Benchmark: `tools/bench [runs]` -> `tools/lune/bench/replication.luau`.
+
+## v1.9.0 performance acceptance (design; implementation pending)
+
+Profile before changing identity caches. Preserve exactly the current client state, including
+nil removals, per-player overrides, loaded transitions and full resubscribe snapshots. Reuse
+unchanged merged extra/framework wrappers and subtree copies; a changed sibling must never
+mutate a previously sent snapshot. Record the complete before/after tools/bench variant table;
+KITS-QUESTS must reach at most 1.13 ms/tick and KITS-ALL must not regress against its measured
+v1.8.0 control. No timing result is asserted by this documentation change.
