@@ -35,9 +35,9 @@ two-player session have not been verified. See [known issues](docs/known-issues.
 
 ### Changed
 
-- Replication reuses unchanged subtrees and reduces transaction allocation. A quiet pre-deferral
-  benchmark measured KITS-QUESTS 1.019 ms/tick against the 1.13 ms gate; the final release benchmark
-  remains required (O21). Carry's separate performance issue remains open (O30).
+- Replication reuses unchanged subtrees and reduces transaction allocation. The quiet release
+  benchmark measured KITS-QUESTS 1.112 ms/tick against the 1.13 ms gate (O21); individual runs
+  ranged from 0.971 to 1.415 ms. Carry's separate performance issue remains open (O30).
 - Notification scheduling adopts older queued jobs. A successful HTTP 2xx is not sent again while
   ledger completion is retried. To avoid duplicate sends, a crash or ambiguous result around request
   issuance can instead lose a notification; this is not an end-to-end delivery guarantee.

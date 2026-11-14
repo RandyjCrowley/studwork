@@ -407,13 +407,6 @@ at most once per `nextSeconds`. An answer that depends on something else (time o
 value with no signal) updates on the next such signal. Register a source with a `changed` signal
 for it, or call `Goals.setNext` again to refresh everyone.
 
-### O21. Quests worst-case tick budget needs final release verification
-
-The earlier v1.8.0 stress case exceeded the 1.13 ms/tick limit. A quiet pre-deferral run on
-`a6e7e69` measured `KITS-QUESTS` at 1.019 ms/tick and `KITS-ALL` at 0.722 ms/tick; this is a
-measurement, not a final-release result. The final release must rerun the complete benchmark after
-the scope change before this issue can be closed. The stress case uses 50 players progressing ten
-quests each tick at `replicateSeconds = 1`; busy games can raise that cadence interval.
 
 ### O22. Unsaved quest progress is dropped when the Quests flag goes off and the player leaves
 
@@ -702,6 +695,7 @@ Code comments, `CHANGELOG.md` and `docs/decisions.md` still cite some ids of iss
 
 | Id | Fixed in | What it was |
 |---|---|---|
+| O21 | v1.9.0 | Quests worst-case benchmark exceeded the tick budget; replication now reuses unchanged state |
 | O43 | v1.9.0 | Module scaffolds use the current framework major/minor version |
 | O44 | v1.9.0 | Testing documentation explains generated `--!nocheck` specs |
 | O45 | v1.9.0 | Sync removes a deleted generated client mapping |
