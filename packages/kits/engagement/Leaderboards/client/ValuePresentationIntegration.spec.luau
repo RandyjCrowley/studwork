@@ -1,5 +1,5 @@
 --!nocheck
--- Existing-provider presentation path. Earliest achievement ordering is a separate kit integration.
+-- Existing-provider presentation path; achievement-time tie ordering is deferred.
 local RS = game:GetService("ReplicatedStorage")
 local StudWork = require(RS.Framework)
 local Leaderboards = require(RS.Modules.Leaderboards.module)

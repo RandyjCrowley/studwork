@@ -5,8 +5,8 @@ panel), **Moderation** (bans, kicks, mutes, warnings, offence ladders, the audit
 **Reports** (players report players; staff work a queue). Code:
 `packages/kits/moderation/<Module>/` (`module.luau`, `server/`, `client/`, `net.blink`; Rojo
 `ReplicatedStorage.Modules.<Module>`, `ServerScriptService.Modules.<Module>`), kit specs in
-`packages/kits/moderation/tests/`. Each module declares `framework = "^1.7.0"` and version
-`"1.0.0"`. Every config key, default, reason and status below is the one in the modules' code
+`packages/kits/moderation/tests/`. Admin declares `framework = "^1.9.0"`; Moderation and Reports
+declare `"^1.7.0"`. Each has version `"1.0.0"`. Every config key, default, reason and status below is the one in the modules' code
 (`module.luau` and `server/`); the shared-file changes the kit made are in the CHANGELOG, [module-api §24](../module-api.md),
 the kit contract and [decisions](../../decisions.md). Entries marked **(contract)** are part of the cross-module surface
 proposed for [kit-contract.md](../kit-contract.md).
