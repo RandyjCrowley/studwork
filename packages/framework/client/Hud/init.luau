@@ -201,6 +201,7 @@ type AppProps = {
 	isEnabled: (name: string) -> boolean,
 	layout: any,
 	overrides: { [string]: any },
+	toasts: any,
 }
 
 local function HudApp(props: AppProps)
@@ -243,10 +244,7 @@ local function HudApp(props: AppProps)
 		end
 		slots[slot] = elements
 	end
-	local toasts = e(UI.ToastHost, {
-		subscribe = subscribeToasts,
-		position = UDim2.new(0.5, 0, 0, 96),
-	})
+	local toasts = e(UI.ToastHost, UI.HudLayout.toastProps(props.toasts, subscribeToasts))
 	local layout = props.layout or DefaultLayout
 	return e(layout, { slots = slots, toasts = toasts, state = state, opts = props.opts })
 end
@@ -309,6 +307,7 @@ function Hud.mount(opts: Types.HudOptions?)
 		isEnabled = isEnabled,
 		layout = if cfg.mode == "custom" then cfg.layout else nil,
 		overrides = cfg.widgets,
+		toasts = cfg.toasts,
 	}))
 	root = r
 end

@@ -7,6 +7,7 @@
 
 local CollectionService = game:GetService("CollectionService")
 local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local World = {}
 
@@ -70,9 +71,53 @@ function World.build(): BasePart
 				Parent = plot,
 			})
 			pad:SetAttribute("SlotId", string.format("slot%02d", s))
+			if s == 1 then
+				pad:SetAttribute("DisplayYaw", 180)
+				pad.Color = Color3.fromHex("#FFB547")
+			end
 		end
 		plot.Parent = folder
 		CollectionService:AddTag(plot, "CorePlot")
+	end
+
+	-- Asymmetric arrow template makes the local yaw correction visible, not just measurable.
+	local assets = Instance.new("Folder")
+	assets.Name = "GameAssets"
+	local arrow = Instance.new("Model")
+	arrow.Name = "PebbleArrow"
+	local body = part({ Name = "Body", Size = Vector3.new(2, 1, 3), Parent = arrow })
+	part({
+		Name = "Nose",
+		Size = Vector3.new(1, 1, 2),
+		CFrame = CFrame.new(0, 0, -2.5),
+		Color = Color3.fromHex("#FFB547"),
+		Parent = arrow,
+	})
+	arrow.PrimaryPart = body
+	arrow.Parent = assets
+	assets.Parent = ReplicatedStorage
+	for index, entry in
+		{
+			{ "ToastDemo", "Hold server toasts", "Modal + bounded queue" },
+			{ "AdminProbe", "Probe console authority", "Public isAdmin(Player)" },
+			{ "RunStart", "Start timed run", "Server stopwatch" },
+			{ "RunFinish", "Finish timed run", "Centisecond board" },
+		}
+	do
+		local pad = part({
+			Name = entry[1],
+			Size = Vector3.new(5, 1, 5),
+			Position = Vector3.new((index - 2.5) * 12, 0.5, 32),
+			Color = Color3.fromHex("#54C5D5"),
+			Parent = folder,
+		})
+		local prompt = Instance.new("ProximityPrompt")
+		prompt.ActionText = entry[2]
+		prompt.ObjectText = entry[3]
+		prompt.HoldDuration = 0
+		prompt.MaxActivationDistance = 10
+		prompt.RequiresLineOfSight = false
+		prompt.Parent = pad
 	end
 
 	local block = part({

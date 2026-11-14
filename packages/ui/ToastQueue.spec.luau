@@ -1,6 +1,11 @@
 local ToastQueue = require(script.Parent.ToastQueue)
 
 describe("ToastQueue", function()
+	it("honors every finite positive configured duration without silently increasing it", function()
+		local q = ToastQueue.new({ duration = 0.01 })
+		ToastQueue.push(q, "brief", 0)
+		expect(q.visible[1].expiresAt).toBe(0.01)
+	end)
 	it("holds visible lifetimes and bounds pending until release", function()
 		local q = ToastQueue.new({ maxVisible = 1, maxPending = 2, duration = 3 })
 		ToastQueue.push(q, "a", 0)

@@ -96,8 +96,17 @@ for both templates and placeholders. The returned connection has `Disconnect()` 
 Errors retain a sanitized partial visual; destroyed or empty geometry receives a safe primitive
 fallback. Scripts, movers and external references are stripped before parenting.
 
-## v1.9.0 display options (implementation pending)
+## v1.9.0 display options
 
-facingYaw and slot DisplayYaw provide local degree corrections. labels=false disables kit
-ItemLabel creation; labels.maxDistance and labels.size width/height tune its existing defaults.
+`config.Plot.facingYaw` defaults to 0 finite degrees. A finite slot `DisplayYaw` attribute
+overrides it (not an additive heading). The local Y correction is applied after decorators and
+before final bounds placement. Set slot attributes before parenting/rendering; changing an
+attribute alone does not rebuild an existing display.
+
+`labels=false` disables only kit `ItemLabel` creation, never decorator-owned labels.
+`labels={maxDistance=30,size={width=120}}` keeps the omitted 28px height. Defaults are
+80 studs, 160×28px; supplied fields must be finite and positive. Invalid config is a boot error.
+The save layout, uid attributes, anchoring and non-querying safety are unchanged.
+Pure/source-pinned presentation tests and decorated-pivot specs run offline; actual engine
+orientation and label appearance still require the normal Studio check.
 See [module-api §25.3](../../../../docs/framework/module-api.md#253-rarity-and-plot-presentation-added-in-190).

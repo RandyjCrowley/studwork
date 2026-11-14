@@ -44,7 +44,7 @@ function ToastQueue.new(opts: Options?): Queue
 		pending = {},
 		nextId = 1,
 		maxVisible = math.max(1, o.maxVisible or DEFAULT_MAX_VISIBLE),
-		duration = math.max(0.1, o.duration or DEFAULT_DURATION),
+		duration = if o.duration and o.duration > 0 then o.duration else DEFAULT_DURATION,
 		maxPending = math.max(0, o.maxPending or DEFAULT_MAX_PENDING),
 	}
 end

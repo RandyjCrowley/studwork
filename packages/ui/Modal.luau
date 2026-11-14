@@ -28,6 +28,7 @@ local e = React.createElement
 
 local ModalFit = require(script.Parent.ModalFit)
 local ModalLayers = require(script.Parent.ModalLayers)
+local ModalState = require(script.Parent.ModalState)
 
 export type Props = {
 	open: boolean,
@@ -57,6 +58,12 @@ local function scaleAbove(inst: Instance): number
 end
 
 local function Modal(props: Props)
+	React.useEffect(function(): (() -> ())?
+		if props.open then
+			return ModalState.default.acquire()
+		end
+		return nil
+	end, { props.open })
 	local closeGlyph = UIText.useText("ui.modal.closeGlyph")
 	local bodyRef = React.useRef(nil :: Frame?)
 	local listRef = React.useRef(nil :: UIListLayout?)

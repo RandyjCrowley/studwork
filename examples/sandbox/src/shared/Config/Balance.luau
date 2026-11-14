@@ -118,6 +118,14 @@ local Balance = {
 		boards = {
 			coins = { period = "allTime", source = { kind = "currency" }, topN = 50 },
 			dailyTouches = { period = "daily", source = { kind = "submit" }, mode = "sum", topN = 25 },
+			fastestRun = {
+				period = "daily",
+				source = { kind = "submit" },
+				mode = "max",
+				order = "asc",
+				tieBreak = "earliest",
+				topN = 25,
+			},
 		},
 	},
 	Badges = {

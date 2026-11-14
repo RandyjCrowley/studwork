@@ -32,6 +32,7 @@ local DemoBadges = require(script.DemoBadges)
 local DemoLeaderboards = require(script.DemoLeaderboards)
 local DemoNotifications = require(script.DemoNotifications)
 local DemoTextFilter = require(script.DemoTextFilter)
+local DemoPresentation = require(script.DemoPresentation)
 
 local TOUCH_COOLDOWN = 1.5 -- seconds between block rewards per player (sandbox-only feel number)
 
@@ -42,6 +43,7 @@ local function firstPlayer(): Player?
 end
 
 function Sandbox.init(ctx: any)
+	DemoPresentation.init(ctx)
 	DemoLeaderboards.init(ctx)
 	DemoBadges.init(ctx)
 	DemoNotifications.init(ctx)
@@ -122,6 +124,7 @@ function Sandbox.init(ctx: any)
 end
 
 function Sandbox.start(ctx: any)
+	DemoPresentation.start(ctx)
 	DemoLeaderboards.start(ctx)
 	DemoBadges.start(ctx)
 	DemoNotifications.start(ctx)

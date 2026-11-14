@@ -39,8 +39,10 @@ local Reports = require(Modules:WaitForChild("Reports"):WaitForChild("module"))
 local Admin = require(Modules:WaitForChild("Admin"):WaitForChild("module"))
 local HudRules = require(ReplicatedStorage:WaitForChild("Game"):WaitForChild("HudRules"))
 
+local PresentationDemo = require(script.Parent.PresentationDemo)
 local e = React.createElement
 
+PresentationDemo.configure(Config)
 StudWork.start(Config)
 
 local Client = StudWork.Client
@@ -63,6 +65,7 @@ local codes = if listed(Codes) then StudWork.use(Codes) else nil
 local settings = if listed(Settings) then StudWork.use(Settings) else nil
 local reports = if listed(Reports) then StudWork.use(Reports) else nil
 local admin = if listed(Admin) then StudWork.use(Admin) else nil
+PresentationDemo.register(leaderboards)
 local PRIMARY = Balance.Economy.primaryCurrency
 
 -- The mailbox: the HUD shows "Mailbox (N)" while gifts wait (full inventory); tapping opens this.
@@ -98,6 +101,7 @@ local function upgradeCost(level: number): number
 end
 
 local function ActionBar()
+	local menuOpen, setMenuOpen = React.useState(false)
 	local state = ReactCharm.useAtom(Client.state)
 	local upgradeSlice = ReactCharm.useAtom(upgrades.state)
 	local raritySlice = ReactCharm.useAtom(rarity.state)
@@ -146,15 +150,36 @@ local function ActionBar()
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
 	}, {
-		Bar = e("Frame", {
+		MenuOpen = e("Frame", {
 			BackgroundTransparency = 1,
 			AutomaticSize = Enum.AutomaticSize.XY,
-			Size = UDim2.fromOffset(0, 0),
-			-- top-right: bottom-left is the touch thumbstick and bottom-right the jump button
 			Position = UDim2.new(1, -12, 0, 8),
 			AnchorPoint = Vector2.new(1, 0),
+			Size = UDim2.fromOffset(0, 0),
 		}, {
-			Layout = UI.Primitives.list(Enum.FillDirection.Vertical, 6, Enum.HorizontalAlignment.Right),
+			Button = e(UI.Button, {
+				text = "Actions",
+				onActivated = function()
+					setMenuOpen(true)
+				end,
+			}),
+		}),
+		DemoWatcher = e(PresentationDemo.Watcher, { state = Client.state }),
+		Bar = e(UI.Modal, {
+			open = menuOpen,
+			title = "Sandbox actions",
+			onClose = function()
+				setMenuOpen(false)
+			end,
+		}, {
+			Presentation = e(UI.Button, {
+				text = "Modal hold / run board",
+				layoutOrder = 0,
+				onActivated = function()
+					setMenuOpen(false)
+					UI.open("PresentationDemo")
+				end,
+			}),
 			Upgrade = e(UI.Button, {
 				text = "Upgrade income (" .. UI.Format.abbreviate(upgradeCost(level)) .. ")",
 				layoutOrder = 1,
@@ -167,6 +192,7 @@ local function ActionBar()
 				variant = "secondary",
 				layoutOrder = 2,
 				onActivated = function()
+					setMenuOpen(false)
 					setOddsFor("Chest")
 				end,
 			}),
@@ -175,6 +201,7 @@ local function ActionBar()
 				variant = "secondary",
 				layoutOrder = 3,
 				onActivated = function()
+					setMenuOpen(false)
 					setOddsFor("Egg")
 				end,
 			}),
@@ -194,7 +221,8 @@ local function ActionBar()
 					variant = "secondary",
 					layoutOrder = 5,
 					onActivated = function()
-						leaderboards.open(HudRules.BOARD)
+						setMenuOpen(false)
+						leaderboards.open(HudRules.BOARD, { formats = { fastestRun = "centiseconds" } })
 					end,
 				})
 				else nil,
@@ -206,13 +234,14 @@ local function ActionBar()
 				Size = UDim2.fromOffset(0, 0),
 				LayoutOrder = 7,
 			}, {
-				Layout = UI.Primitives.list(Enum.FillDirection.Horizontal, 6, Enum.HorizontalAlignment.Right),
+				Layout = UI.Primitives.list(Enum.FillDirection.Vertical, 6, Enum.HorizontalAlignment.Left),
 				Codes = if codes ~= nil
 					then e(UI.Button, {
 						text = codesLabel,
 						variant = "secondary",
 						layoutOrder = 1,
 						onActivated = function()
+							setMenuOpen(false)
 							codes.open()
 						end,
 					})
@@ -223,6 +252,7 @@ local function ActionBar()
 						variant = "secondary",
 						layoutOrder = 2,
 						onActivated = function()
+							setMenuOpen(false)
 							settings.open()
 						end,
 					})
@@ -233,6 +263,7 @@ local function ActionBar()
 						variant = "secondary",
 						layoutOrder = 3,
 						onActivated = function()
+							setMenuOpen(false)
 							reports.open()
 						end,
 					})
@@ -243,6 +274,7 @@ local function ActionBar()
 						variant = "secondary",
 						layoutOrder = 4,
 						onActivated = function()
+							setMenuOpen(false)
 							admin.panel()
 						end,
 					})

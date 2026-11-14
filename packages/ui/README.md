@@ -23,7 +23,7 @@ inside `UI.ScaledRoot` (full-screen root that applies the responsive UIScale and
 | `RarityBadge` | `rarity`, `size?`, `layoutOrder?`. Tier colour pill + glow stroke from `glowStrength`. |
 | `WrappedText` | `text`, `textSize?` (theme size key or number), `font?`, `color?`, `backgroundColor?`, `padding?`, `layoutOrder?`, `alignment?`. Measures the real inner width with TextService and grows to show every wrapped line. |
 | `Toast` | `text`, `rarity?`, `count?` (shows `x3`), `layoutOrder?`, `onDismiss?` (tap). Pops in. |
-| `ToastHost` | `subscribe(push) -> unsubscribe`, `maxVisible?` (3), `duration?` (3 s), `position?`, `anchorPoint?`, `size?`. Queue + auto-dismiss + duplicate merge (pure `ToastQueue`). |
+| `ToastHost` | `subscribe(push) -> unsubscribe`, `maxVisible?` (3), `duration?` (3 s), `position?`, `anchorPoint?`, `size?`, `width?`, `maxWidth?`, `maxPending?`, `holdWhileModal?` (true), `holdWhileOpen?`. Queue, paused lifetime, duplicate merge and safe-width/scroll caps. |
 | `Modal` | `open`, `title?`, `onClose?` (X button + backdrop tap), `dismissOnBackdrop?`, `size?`, children. Dimmed backdrop, panel capped 320-640 px wide; content scrolls instead of shrinking below the readable text floor. Render it in a ScreenGui with `ZIndexBehavior = Sibling` (under Global the backdrop covers the panel; the Modal warns). |
 | `CurrencyCounter` | `value`, `rate?` (`+12/s` line), `icon?`, `label?`, `animate?` (default true), `duration?` (0.35 s), `size?`, `position?`, `anchorPoint?`, `layoutOrder?`. Abbreviated (1.2K / 3.4M / 5.6B ...). |
 | `OddsTable` | `detail` (server `Types.OddsDetail`, `Core.Client.state().odds[tableId]`: item odds, mutation line, every item x mutation outcome, pity line "Guaranteed Legendary+ at least every N rolls"; preferred) or legacy `odds` (`{[itemId]: probability}`), `items` (`{id,name,rarity}` defs), `sortBy?` (`"rarity"` = rarest last, default; or `"probability"`), `title?` (`false` hides the embedded heading), `restricted?`, `restrictedText?`, `maxHeight?`, `size?`, `position?`, `anchorPoint?`, `layoutOrder?`. Exact percentages; never `0%` for a non-zero chance. |
@@ -156,10 +156,24 @@ client-guessed odds for a Robux purchase if the server applies luck; send the se
 - Test in the Device Simulator on a small phone in landscape and portrait, plus a tablet.
 - Open/close each screen repeatedly; `root:unmount()` must leave no ScreenGui or connections.
 
-## v1.9.0 presentation contract (implementation pending)
+## v1.9.0 presentation
 
 Leaderboard accepts format="centiseconds" (m:ss.cc, value in hundredths). ToastHost retains
 size and gains width/maxWidth/maxPending plus automatic modal holds and optional named-screen
 holds. HUD configuration passes these props through without replacing its layout. During a
-hold lifetimes pause; teardown cancels timers/subscriptions and clears the queue. Exact types,
-defaults and screen/modal lifecycle: [module-api §25](../../docs/framework/module-api.md#254-hud-toast-placement-and-modal-lifecycle-added-in-190).
+hold lifetimes pause; teardown cancels timers/subscriptions and clears the queue.
+
+The default is top-centre y=96, width 90% capped at 420 design pixels. `width` overrides
+legacy `size.X`; widths clamp against the measured safe host after ancestor scale conversion.
+Short stacks size to content; long stacks scroll inside at most 40% of the safe host height,
+clamped further to the configured position/anchor's available space. They do not truncate text.
+Toasts-only HUD config implies the default layout; custom layouts receive the configured element.
+Mounted modals own independent tokens, including direct modals and registered modal screens.
+Non-modal custom screens hold only when named by `holdWhileOpen`. Set `holdWhileModal=false`
+to opt out of automatic holds. A normal host rerender or source resubscription preserves its queue;
+a teardown cancels source/gate subscriptions and timer generations, with no remount replay.
+
+Offline lifecycle tests execute the actual Modal effect and the exact controller used by ToastHost.
+ToastFit covers 667×375, 1280×720, 1920×1080 and 768×1024 at preferences .8/1/1.2, including
+positive insets and scrolling overflow. Native emulator/engine font measurements are a separate
+manual check, not established by those fixtures. Exact defaults and screen/modal lifecycle: [module-api §25](../../docs/framework/module-api.md#254-hud-toast-placement-and-modal-lifecycle-added-in-190).

@@ -1,97 +1,165 @@
 --!strict
---[[
-	ToastHost: a vertical stack of Toasts driven by the pure ToastQueue (auto-dismiss, queue,
-	duplicate merge). Feed it through `subscribe`, which receives a `push(text, rarity?)` function
-	and returns an unsubscribe function, e.g. wrapping Core.Client.onFeedbackEvent.
-
-	props:
-		subscribe: (push: (text: string, rarity: string?) -> ()) -> (() -> ())
-		maxVisible: number? (3), duration: number? seconds (3)
-		position: UDim2?, anchorPoint: Vector2?, size: UDim2? (default top-centre, 90% x auto)
-]]
-
+-- Effect-owned toast queue; safe host dimensions are measured in design pixels.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
 local React = require(ReplicatedStorage:WaitForChild("Packages"):WaitForChild("React"))
-local Primitives = require(script.Parent.Primitives)
 local Toast = require(script.Parent.Toast)
-local ToastQueue = require(script.Parent.ToastQueue)
-
+local ToastLifecycle = require(script.Parent.ToastLifecycle)
+local ToastConfig = require(script.Parent.ToastConfig)
+local ModalState = require(script.Parent.ModalState)
+local ScreenRegistry = require(script.Parent.ScreenRegistry)
 local e = React.createElement
 
 export type Props = {
 	subscribe: (push: (text: string, rarity: string?) -> ()) -> () -> (),
 	maxVisible: number?,
+	maxPending: number?,
 	duration: number?,
 	position: UDim2?,
 	anchorPoint: Vector2?,
 	size: UDim2?,
+	width: UDim?,
+	maxWidth: number?,
+	holdWhileModal: boolean?,
+	holdWhileOpen: { string }?,
 }
 
 local function ToastHost(props: Props)
-	local queueRef = React.useRef(nil :: ToastQueue.Queue?)
-	if queueRef.current == nil then
-		queueRef.current = ToastQueue.new({ maxVisible = props.maxVisible, duration = props.duration })
-	end
-	local queue = queueRef.current :: ToastQueue.Queue
+	local config = ToastConfig.resolve(props)
+	local ref = React.useRef(nil :: Frame?)
+	local listRef = React.useRef(nil :: UIListLayout?)
+	local controllerRef = React.useRef(nil :: any)
 	local version, setVersion = React.useState(0)
-
+	local bounds, setBounds = React.useState(Vector2.zero)
+	local contentHeight, setContentHeight = React.useState(0)
 	local function refresh()
 		setVersion(function(v: number)
 			return v + 1
 		end)
 	end
-
-	-- schedule one timer for the earliest expiry; re-run after every change
+	React.useEffect(function()
+		local controller = ToastLifecycle.new(props, {
+			modal = ModalState.default,
+			screens = ScreenRegistry,
+			now = os.clock,
+			delay = task.delay,
+			cancel = task.cancel,
+			subscribe = props.subscribe,
+			changed = refresh,
+		})
+		controllerRef.current = controller
+		refresh()
+		return function()
+			controller.destroy()
+			controllerRef.current = nil
+		end
+	end, {})
+	local screenKey = ""
+	for _, name in config.holdWhileOpen or {} do
+		screenKey ..= tostring(#name) .. ":" .. name
+	end
+	React.useEffect(
+		function()
+			local controller = controllerRef.current
+			if controller then
+				controller.configure(config)
+			end
+		end,
+		{ config.maxVisible, config.maxPending, config.duration, config.holdWhileModal, screenKey } :: { any }
+	)
+	React.useEffect(function()
+		local controller = controllerRef.current
+		if controller then
+			controller.setSubscribe(props.subscribe)
+		end
+	end, { props.subscribe })
 	React.useEffect(function(): (() -> ())?
-		local deadline = ToastQueue.nextDeadline(queue)
-		if deadline == nil then
+		local host, list = ref.current, listRef.current
+		if host == nil or list == nil then
 			return nil
 		end
-		local thread = task.delay(math.max(0, deadline - os.clock()), function()
-			if ToastQueue.tick(queue, os.clock()) then
-				refresh()
-			end
-		end)
-		return function()
-			task.cancel(thread)
-		end
-	end, { version })
-
-	React.useEffect(function()
-		return props.subscribe(function(text: string, rarity: string?)
-			ToastQueue.push(queue, text, os.clock(), rarity)
-			refresh()
-		end)
-	end, { props.subscribe })
-
-	local children: { [string]: any } = {
-		Layout = Primitives.list(Enum.FillDirection.Vertical, 6, Enum.HorizontalAlignment.Center),
-	}
-	for i, t in queue.visible do
-		children["Toast" .. t.id] = e(Toast, {
-			text = t.text,
-			rarity = t.rarity,
-			count = t.count,
-			layoutOrder = i,
-			onDismiss = function()
-				if ToastQueue.dismiss(queue, t.id, os.clock()) then
-					refresh()
+		local function measure()
+			local scale = 1
+			local node = host.Parent
+			while node do
+				for _, child in node:GetChildren() do
+					if child:IsA("UIScale") then
+						scale *= child.Scale
+					end
 				end
-			end,
-		})
+				node = node.Parent
+			end
+			scale = math.max(scale, 0.001)
+			setBounds(host.AbsoluteSize / scale)
+			setContentHeight(list.AbsoluteContentSize.Y / scale)
+		end
+		local connections = {
+			host:GetPropertyChangedSignal("AbsoluteSize"):Connect(measure),
+			list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(measure),
+		}
+		local node = host.Parent
+		while node do
+			for _, child in node:GetChildren() do
+				if child:IsA("UIScale") then
+					table.insert(connections, child:GetPropertyChangedSignal("Scale"):Connect(measure))
+				end
+			end
+			node = node.Parent
+		end
+		measure()
+		return function()
+			for _, connection in connections do
+				connection:Disconnect()
+			end
+		end
+	end, {})
+	local _ = version
+	local controller = controllerRef.current
+	local queue = if controller then controller.queue else nil
+	local children: { [string]: any } = {
+		Layout = e("UIListLayout", {
+			FillDirection = Enum.FillDirection.Vertical,
+			Padding = UDim.new(0, 6),
+			HorizontalAlignment = Enum.HorizontalAlignment.Center,
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			ref = listRef,
+		}),
+	}
+	if queue then
+		for i, toast in queue.visible do
+			children["Toast" .. toast.id] = e(Toast, {
+				text = toast.text,
+				rarity = toast.rarity,
+				count = toast.count,
+				layoutOrder = i,
+				onDismiss = function()
+					controller.dismiss(toast.id)
+				end,
+			})
+		end
 	end
-
+	local position = props.position or UDim2.new(0.5, 0, 0, 96)
+	local anchor = props.anchorPoint or Vector2.new(0.5, 0)
+	local width = if bounds.X > 0 then ToastConfig.width(config, bounds.X) else 0
+	local y = position.Y.Scale * bounds.Y + position.Y.Offset
+	local availableHeight = ToastConfig.stackHeight(math.huge, bounds.Y, y, anchor.Y)
 	return e("Frame", {
 		BackgroundTransparency = 1,
-		Size = props.size or UDim2.new(0.9, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		Position = props.position or UDim2.new(0.5, 0, 0, 72),
-		AnchorPoint = props.anchorPoint or Vector2.new(0.5, 0),
+		Size = UDim2.fromScale(1, 1),
+		ref = ref,
 	}, {
-		Limit = e("UISizeConstraint", { MaxSize = Vector2.new(420, math.huge) }),
-		Stack = e(React.Fragment, nil, children),
+		Stack = e("ScrollingFrame", {
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Size = UDim2.fromOffset(width, math.min(contentHeight, availableHeight)),
+			Position = position,
+			AnchorPoint = anchor,
+			Visible = queue ~= nil and queue.heldAt == nil and bounds.X > 0,
+			ClipsDescendants = true,
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			CanvasSize = UDim2.new(),
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			ScrollBarThickness = if contentHeight > availableHeight then 6 else 0,
+		}, children),
 	})
 end
-
 return ToastHost

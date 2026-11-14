@@ -6,6 +6,7 @@ local Items: { any } = {
 	{
 		id = "pebble",
 		name = "Pebble",
+		model = "PebbleArrow",
 		rarity = "Common",
 		economy = { incomePerSec = 1 },
 		companions = { movement = "walk" }, -- a Companions follower (walk / hop / fly)

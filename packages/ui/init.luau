@@ -53,7 +53,7 @@ UI.ScreenHost = ScreenHost.Component
 
 -- Screen registry ------------------------------------------------------------------------------
 
-UI.screens = UI.Screens.new()
+UI.screens = require(script.ScreenRegistry)
 
 function UI.registerScreen(name: string, component: any)
 	UI.screens:register(name, component)

@@ -53,7 +53,7 @@ function Views.Board(props: any): any
 end
 
 -- The screen: a tab per board, the chosen board below. props: boardId? (first tab), formats?
--- ({ [boardId] = "number" | "time" }), onClose (from the screen host).
+-- ({ [boardId] = "number" | "time" | "centiseconds" }), onClose (from the screen host).
 function Views.Screen(props: any): any
 	local all = ReactCharm.useAtom(function(): any
 		return State.all(rawState())

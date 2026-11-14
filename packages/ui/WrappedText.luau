@@ -67,6 +67,9 @@ local function WrappedText(props: Props)
 			local inner = math.max(1, width - 2 * pad)
 			local fallback = estimate(props.text, size, width, pad)
 			setHeight(fallback)
+			if props.onHeight then
+				props.onHeight(fallback)
+			end
 			task.spawn(function()
 				local params = Instance.new("GetTextBoundsParams")
 				params.Text = props.text

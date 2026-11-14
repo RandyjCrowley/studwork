@@ -39,6 +39,8 @@ local SignalTable = require(script.SignalTable)
 local Slots = require(script.Slots)
 local SlotCache = require(script.SlotCache)
 local Decorators = require(script.Decorators)
+local Presentation = require(script.Presentation)
+local presentation: any = nil
 local displaysDirty = false
 local decorationRevision = 0
 local decorators = Decorators.new(function()
@@ -61,7 +63,6 @@ local MAX_ID_LENGTH = 64 -- uid / slotId strings from the client
 local PLACEHOLDER_SIZE = 2
 local VISUAL_LIFT = 0.05 -- studs above the slot surface
 local LABEL_HEIGHT = 1.5 -- studs above the visual's top
-local LABEL_MAX_DISTANCE = 80
 local GLOW_RANGE = 10
 local GLOW_BRIGHTNESS = 3
 local NEON_MIN_GLOW = 0.5 -- placeholder turns Neon at/above this glow strength
@@ -314,6 +315,10 @@ local function makeVisual(instance: any, slotId: string, slot: BasePart, folder:
 	end
 
 	visual = decorators.apply(visual, def, instance)
+	surface = Presentation.surface(
+		surface,
+		Presentation.yaw(presentation.facingYaw, slot:GetAttribute("DisplayYaw"))
+	)
 	height, adornee = Decorators.place(visual, surface)
 
 	if adornee then
@@ -328,24 +333,26 @@ local function makeVisual(instance: any, slotId: string, slot: BasePart, folder:
 			light.Parent = adornee
 		end
 
-		local gui = Instance.new("BillboardGui")
-		gui.Name = "ItemLabel"
-		gui.Adornee = adornee
-		gui.Size = UDim2.fromOffset(160, 28)
-		gui.StudsOffsetWorldSpace = Vector3.new(0, height / 2 + LABEL_HEIGHT, 0)
-		gui.MaxDistance = LABEL_MAX_DISTANCE
-		gui.LightInfluence = 0
-		gui.ResetOnSpawn = false
-		local label = Instance.new("TextLabel")
-		label.BackgroundTransparency = 1
-		label.Size = UDim2.fromScale(1, 1)
-		label.Font = Enum.Font.GothamBold
-		label.TextScaled = true
-		label.Text = if def then def.name else instance.itemId
-		label.TextColor3 = look.color
-		label.TextStrokeTransparency = 0.4
-		label.Parent = gui
-		gui.Parent = visual
+		if presentation.labels ~= false then
+			local gui = Instance.new("BillboardGui")
+			gui.Name = "ItemLabel"
+			gui.Adornee = adornee
+			gui.Size = UDim2.fromOffset(presentation.labels.width, presentation.labels.height)
+			gui.StudsOffsetWorldSpace = Vector3.new(0, height / 2 + LABEL_HEIGHT, 0)
+			gui.MaxDistance = presentation.labels.maxDistance
+			gui.LightInfluence = 0
+			gui.ResetOnSpawn = false
+			local label = Instance.new("TextLabel")
+			label.BackgroundTransparency = 1
+			label.Size = UDim2.fromScale(1, 1)
+			label.Font = Enum.Font.GothamBold
+			label.TextScaled = true
+			label.Text = if def then def.name else instance.itemId
+			label.TextColor3 = look.color
+			label.TextStrokeTransparency = 0.4
+			label.Parent = gui
+			gui.Parent = visual
+		end
 	end
 
 	visual.Name = "Display_" .. slotId
@@ -698,6 +705,14 @@ end
 
 function Plot.init(context: any)
 	ctx = context
+	presentation = Presentation.resolve(ctx.config)
+	for _, plot in CollectionService:GetTagged(plotTag()) do
+		if plot:IsA("Model") then
+			for _, slot in slotParts(plot) do
+				Presentation.yaw(presentation.facingYaw, slot:GetAttribute("DisplayYaw"))
+			end
+		end
+	end
 	signals.ItemDisplayed = ctx.signals.new("ItemDisplayed")
 	signals.ItemUndisplayed = ctx.signals.new("ItemUndisplayed")
 	signals.DisplayCleared = ctx.signals.new("DisplayCleared")

@@ -81,7 +81,7 @@ local Config = {
 		palette = require(script.Palette),
 		-- Goals draws its own next-goal pill (docs/framework/kits/quests.md), so the framework's
 		-- "Game.nextGoal" pill (src/client/Main.client.luau's nextGoal) is hidden.
-		hud = { widgets = { ["Game.nextGoal"] = false } },
+		hud = { widgets = { ["Game.nextGoal"] = false }, toasts = { maxVisible = 2 } },
 	},
 	analytics = {
 		funnel = { "Joined", "FirstCollect", "FirstUpgrade", "FirstRebirth" },

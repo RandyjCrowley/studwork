@@ -6,6 +6,11 @@
 ]]
 
 return {
+	demoPromptDistance = 12,
+	toastDemoInterval = 1,
+	toastDemoCount = 8,
+	toastDemoKinds = 3,
+	runCentisecondsPerSecond = 100,
 	coinPackCoins = 1000, -- CoinPack developer product grant
 	doubleCoinsMultiplier = 2, -- DoubleCoins gamepass income multiplier
 }

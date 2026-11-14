@@ -17,6 +17,7 @@
 ]]
 
 local HudLayout = {}
+local ToastConfig = require(script.Parent.ToastConfig)
 
 HudLayout.SLOTS = table.freeze({ "topLeft", "topCenter", "topRight", "left", "right", "bottom" })
 local SLOT_SET: { [string]: boolean } = {}
@@ -82,11 +83,14 @@ function HudLayout.config(
 	clientHud: any,
 	load: ((any) -> any)?,
 	isModule: ((any) -> boolean)?
-): { mode: string, layout: any, widgets: any }
+): { mode: string, layout: any, widgets: any, toasts: any }
 	local moduleTest = isModule or isInstance
 	local widgets = {}
 	local value = clientHud
-	if type(clientHud) == "table" and (clientHud.layout ~= nil or clientHud.widgets ~= nil) then
+	if
+		type(clientHud) == "table"
+		and (clientHud.layout ~= nil or clientHud.widgets ~= nil or clientHud.toasts ~= nil)
+	then
 		value = clientHud.layout
 		if clientHud.widgets ~= nil then
 			assert(type(clientHud.widgets) == "table", "client.hud.widgets must be a table")
@@ -94,7 +98,18 @@ function HudLayout.config(
 		end
 	end
 	local mode, layout = layoutOf(value, load, moduleTest)
-	return { mode = mode, layout = layout, widgets = widgets }
+	return {
+		mode = mode,
+		layout = layout,
+		widgets = widgets,
+		toasts = ToastConfig.resolve(if type(clientHud) == "table" then clientHud.toasts else nil),
+	}
+end
+
+function HudLayout.toastProps(config: any, subscribe: any): any
+	local props = table.clone(config)
+	props.subscribe = subscribe
+	return props
 end
 
 export type Placed = { id: string, spec: any }
