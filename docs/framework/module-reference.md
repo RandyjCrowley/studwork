@@ -502,11 +502,13 @@ Five new kits, each a set of normal modules with their own `config.<Name>` (modu
 | `save section '<key>' belongs to module '<owner>'` | a data.key collision; rename or `data.adopts` |
 | `[StudWork] StudWork.<X>: X is a framework internal` | use the scoped `ctx.<x>` in a module |
 
-## v1.9.0 additive contract (implementation pending)
+## v1.9.0 additive contract (integration in progress)
 
 The frozen [module-api §25](module-api.md#25-additions-in-v190-added-in-190-save-renames-precise-boards-configurable-presentation-and-generic-authorization)
 adds itemRenames and an optional data.beforeSanitize load hook, read-only shared.get,
 ordered.topWithTies, scoped memory-unit reservations, generic console authorization and
 isAdmin. It also defines the consuming kits' earliest ties, server MAX_LUCK, Plot facing/labels,
-centisecond format and modal-held HUD toast configuration. Nothing above is removed or
-renamed. Read the full failure, budget and crash-window semantics before using these APIs.
+centisecond format and modal-held HUD toast configuration. Framework providers and UI/Plot
+are present; the consuming kit changes are still being integrated and verified. Nothing above
+is removed or renamed. Read the full failure, budget and crash-window semantics before using
+these APIs.

@@ -201,7 +201,7 @@ root `default.project.json`, `tools/make-screen <Screen>` writes `src/client/Scr
 `tools/sync-projects` covers the root `*.project.json` files, and `tools/new-game` refuses (start
 another game with `tools/new-project`). The templates come from `studwork/templates/`.
 
-## v1.9.0 generator fixes (design contract; implementation pending)
+## v1.9.0 generator fixes
 
 - `make-module` takes its framework range from the checkout's `StudWork.VERSION`, not a
   historical literal. It emits `^<major>.<minor>.0`; the executing checkout is authoritative

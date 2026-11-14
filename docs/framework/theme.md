@@ -110,12 +110,14 @@ a screen and registers it from `src/client/Screens/init.luau`.
   `odds[tableId]`) before rolling or prompting, and don't prompt players whose
   `state.framework.paidRandomRestricted` isn't `false`.
 
-## HUD toasts (v1.9.0 design contract; implementation pending)
+## HUD toasts (v1.9.0)
 
 Use `client.hud = { toasts = { position = UDim2.new(0.5,0,1,-16),
 anchorPoint = Vector2.new(0.5,1), width = UDim.new(0,300), maxVisible = 2 } }` for a
 bottom-centre stack without copying the default HUD. Default/custom/off layout forms remain
 valid. The width is clamped to the safe area; anchor/position are in HUD safe-inset space.
+The stack is capped at 40% of safe height and available anchor space; overflowing content
+scrolls vertically instead of covering an unbounded area.
 Mounted UI.Modal instances automatically hold toasts and pause their lifetimes; optional
 holdWhileOpen screen names cover custom dialogs. Close the last hold to resume, not merely
 one of several dialogs. Full configuration, overflow and teardown contract:

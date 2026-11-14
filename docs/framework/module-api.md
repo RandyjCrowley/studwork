@@ -1598,7 +1598,10 @@ end
 
 ## 25. Additions in v1.9.0 (added in 1.9.0: save renames, precise boards, configurable presentation and generic authorization)
 
-**Design contract; implementation pending.** This section freezes the additive v1.9.0 surfaces.
+This section specifies the additive v1.9.0 surfaces. Framework providers, tools and UI/Plot
+are present in this development checkout. Inventory, Mail, Rarity, Leaderboards, Admin and
+Notifications consumers are still being integrated and verified; their descriptions below are
+the intended contracts, not a claim that those kit changes are available in this checkout yet.
 Earlier sections remain valid; §24.6's proposals are specified here. No new kit, remote, purchase
 capability or permission to write another module's section is introduced. Kit-specific behaviour
 is documented here for coordination and on the linked kit pages; framework implementations
@@ -1803,6 +1806,7 @@ this addition. Details and cost knobs: [leaderboards](kits/leaderboards.md).
 - `config.Plot.facingYaw: number?` defaults to 0 degrees, finite. A slot's optional numeric
   `DisplayYaw` attribute overrides that default (finite, in degrees). This is a local Y-axis
   correction relative to the slot CFrame, not a world heading and not additive to the default.
+  The configuration field is `facingYaw`, not `localYaw`; there is no per-item yaw field.
   Apply after decorators, before final bounds placement, using
   `slotSurface * CFrame.Angles(0, math.rad(yaw), 0)`. Zero preserves current pivot LookVector.
 - `config.Plot.labels: false | { maxDistance: number?, size: { width: number?, height: number? }? }?`
@@ -1834,7 +1838,9 @@ and a custom layout still receives the configured `toasts` element. Mode `off` m
 Distances use the safe-inset HUD coordinate space. `maxWidth`, duration are finite positive;
 maxVisible is integer 1..10, maxPending integer 0..100; width/position components must be finite,
 width must resolve positive, and anchorPoint components are 0..1. Oversized widths are clamped
-to available safe width; arbitrary positions are the game's responsibility.
+to available safe width; arbitrary positions are the game's responsibility. The visible stack's
+height is capped at 40% of safe height and by the space available at its anchor; overflow is
+vertically scrollable rather than extending indefinitely over controls.
 
 `holdWhileModal` defaults true. **Actual mounted `UI.Modal` instances** acquire independent
 hold tokens and release them on close/unmount; closing one of two modals does not resume.
@@ -1866,8 +1872,11 @@ assertUsable and Studio fallback. Missing or tombstoned key is `(true,nil)`; a f
 for cross-server coordination, not `UpdateAsync`, and return a detached frozen value.
 Use the existing bounded shared-store retry/backoff for platform failures. Never call it in
 init/start's body, a transaction, or an update transform. It never writes, refreshes a TTL,
-creates a tombstone, or reconciles a value. It consumes standard DataStore **read** budget,
-shared with player saves; no claim that it is free or a MemoryStore read. An injected older
+creates a tombstone, or reconciles a value. Each platform attempt consumes standard DataStore
+**read** budget; it is not a MemoryStore operation or a free read. This facade does not reserve
+local save headroom or make admission decisions against the framework's ordered-store budget;
+platform throttling and bounded retries still apply. Studio's in-memory fallback does not
+persist or cross servers. An injected older
 backend without `get` fails the read explicitly (no update fallback). Authorization changes
 still require their own invalidation/session policy; a read API is not real-time role sync.
 
