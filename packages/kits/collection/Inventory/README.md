@@ -34,3 +34,10 @@ v1.3.1 (R19): replaces the framework Blink event `RequestGift`.
 Top-level GameConfig.itemRenames rewrites existing copy itemIds after migrations and before
 sanitize, without remove/add, new uid, acquisition-time changes or paid-tag loss. See
 [module-api §25.1](../../../../docs/framework/module-api.md#251-item-id-renames-and-the-load-transform-added-in-190).
+
+## Item-id renames
+
+`GameConfig.itemRenames = { old = "new" }` rewrites only each saved copy's `itemId` in
+`data.beforeSanitize`, after migrations and before the existing sanitizer. Uids, acquisition times,
+mutations, metadata and earned/paid source tags are preserved in place; unknown unmapped ids remain.
+Incoming paid-tagged gifts are refused, not converted into untagged grants.

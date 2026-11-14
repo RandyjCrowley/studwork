@@ -110,6 +110,9 @@ function Gift.receiveInto(data: any, payload: any, opts: ReceiveOptions): (strin
 	then
 		error("[Core.Inventory] malformed gift payload", 0)
 	end
+	if Gift.isPaidSource(item.source) then
+		error("[Core.Inventory] paid gift payload refused", 0)
+	end
 	if not opts.itemExists(item.itemId) then
 		error("[Core.Inventory] gift of unknown item " .. item.itemId, 0)
 	end

@@ -30,6 +30,8 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Merge = require(script.Merge)
+local Achievement = require(script.Achievement)
+local Repair = require(script.Repair)
 local Period = require(script.Period)
 local Economy =
 	require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("Economy"):WaitForChild("module"))
@@ -73,6 +75,15 @@ function LeaderboardsModule.new(): any
 	local warned: { [string]: boolean } = {}
 	local flagOffPublished = false
 	local myId = ""
+	local sequence = 0
+	local repair: any = nil
+	local repairAt = -math.huge
+	local function advanceRepair(now: number)
+		if repair ~= nil and now >= repairAt then
+			repairAt = now + cfg.refreshSeconds
+			task.spawn(repair.step)
+		end
+	end
 
 	--------------------------------------------------------------------------------
 	-- Helpers
@@ -170,6 +181,7 @@ function LeaderboardsModule.new(): any
 			period = raw.period or "allTime",
 			mode = raw.mode or "max",
 			order = raw.order or "desc",
+			tieBreak = raw.tieBreak or "userId",
 			topN = if raw.topN == nil then 50 else raw.topN,
 			minValue = if raw.minValue == nil then 1 else raw.minValue,
 			shards = if raw.shards == nil then 1 else raw.shards,
@@ -194,6 +206,9 @@ function LeaderboardsModule.new(): any
 				`[Leaderboards] board '{boardId}': mode sum needs a submit source (a source reports a total)`,
 				0
 			)
+		end
+		if b.tieBreak ~= "earliest" and b.tieBreak ~= "userId" then
+			error(`[Leaderboards] board '{boardId}': tieBreak must be earliest or userId`, 0)
 		end
 		if b.order ~= "desc" and b.order ~= "asc" then
 			error(`[Leaderboards] board '{boardId}': order must be desc or asc`, 0)
@@ -247,6 +262,14 @@ function LeaderboardsModule.new(): any
 				return false, nil
 			end
 			values[b.id] = nextValue
+			if b.tieBreak == "earliest" then
+				sequence += 1
+				sectionTable(section, "achievements")[b.id] = {
+					v = nextValue,
+					at = now,
+					revision = { observedAt = now, serverNonce = myId, sequence = sequence },
+				}
+			end
 			if nextValue >= b.minValue then
 				dirty[b.id] = true
 			end
@@ -258,7 +281,7 @@ function LeaderboardsModule.new(): any
 		local rolled: any = nil
 		if type(entry) ~= "table" or entry.id ~= info.id then
 			if type(entry) == "table" and dirty[b.id] == true and type(entry.value) == "number" then
-				rolled = { id = entry.id, value = entry.value }
+				rolled = { id = entry.id, value = entry.value, at = entry.at, revision = entry.revision }
 			end
 			entry = { id = info.id }
 			periods[b.id] = entry
@@ -270,6 +293,10 @@ function LeaderboardsModule.new(): any
 			return false, rolled
 		end
 		entry.value = nextValue
+		if b.tieBreak == "earliest" then
+			sequence += 1
+			entry.at, entry.revision = now, { observedAt = now, serverNonce = myId, sequence = sequence }
+		end
 		if nextValue >= b.minValue then
 			dirty[b.id] = true
 		end
@@ -509,6 +536,10 @@ function LeaderboardsModule.new(): any
 				return nil
 			end
 			job.value = value
+			job.pair = if type(section.achievements) == "table" then section.achievements[b.id] else nil
+			if job.pair == nil then
+				job.pair = { v = value }
+			end
 			return job
 		end
 		local periods = section.periods
@@ -521,6 +552,7 @@ function LeaderboardsModule.new(): any
 			return nil
 		end
 		job.value = entry.value
+		job.pair = { v = entry.value, at = entry.at, revision = entry.revision }
 		job.periodId = info.id
 		job.endsAt = info.endsAt
 		return job
@@ -535,6 +567,9 @@ function LeaderboardsModule.new(): any
 		if c.periodId ~= job.periodId or c.cut == nil then
 			return false
 		end
+		if b.tieBreak == "earliest" and job.value == c.cut then
+			return false
+		end
 		return not Merge.beatsCut(b.order, job.value, c.cut)
 	end
 
@@ -543,6 +578,9 @@ function LeaderboardsModule.new(): any
 		local b = job.board
 		local key = string.format("%d", job.userId)
 		if b.period == "allTime" then
+			if b.tieBreak == "earliest" then
+				return repair.write(job)
+			end
 			local store = storeFor(b.id)
 			local ok
 			if b.mode == "set" then
@@ -564,6 +602,10 @@ function LeaderboardsModule.new(): any
 		end
 		local map = mapFor(`{b.id}/{job.periodId}/{job.userId % b.shards}`)
 		local ok = map.update(key, function(old: any, _oldSort: any): (any?, number?)
+			if b.tieBreak == "earliest" then
+				local pair = Achievement.merge(b.mode, b.order, old, job.pair)
+				return { v = pair.v, at = pair.at, revision = pair.revision, n = job.name }, pair.v
+			end
 			local oldValue = if type(old) == "table" and type(old.v) == "number" then old.v else nil
 			local nextValue = Merge.stored(b.mode, b.order, oldValue, job.value)
 			if oldValue == nextValue and type(old) == "table" and old.n == job.name then
@@ -590,7 +632,20 @@ function LeaderboardsModule.new(): any
 				local entry = sectionTable(section, "periods")[b.id]
 				current = if type(entry) == "table" and entry.id == job.periodId then entry.value else nil
 			end
-			if current == job.value then
+			local exact = true
+			if b.tieBreak == "earliest" then
+				local pair
+				if b.period == "allTime" then
+					pair = sectionTable(section, "achievements")[b.id] or { v = current }
+				else
+					local entry = sectionTable(section, "periods")[b.id]
+					pair = if type(entry) == "table" and entry.id == job.periodId
+						then { v = entry.value, at = entry.at, revision = entry.revision }
+						else nil
+				end
+				exact = Achievement.same(pair, job.pair)
+			end
+			if current == job.value and exact then
 				dirty[b.id] = nil
 			end
 		end)
@@ -610,6 +665,7 @@ function LeaderboardsModule.new(): any
 			name = playerName(player),
 			board = b,
 			value = rolled.value,
+			pair = { v = rolled.value, at = rolled.at, revision = rolled.revision },
 			periodId = info.id,
 			endsAt = info.endsAt,
 		}
@@ -684,7 +740,13 @@ function LeaderboardsModule.new(): any
 
 	-- All-time: the store's top list plus one batched name lookup. Returns rows or nil.
 	local function readAllTime(b: any, now: number): { Merge.Row }?
-		local ok, list = storeFor(b.id).top(b.topN, b.order, b.minValue)
+		local store = storeFor(b.id)
+		local ok, list
+		if b.tieBreak == "earliest" then
+			ok, list = store.topWithTies(b.topN, b.order, b.minValue, nil, cfg.tieScanLimit)
+		else
+			ok, list = store.top(b.topN, b.order, b.minValue)
+		end
 		if not ok or type(list) ~= "table" then
 			return nil
 		end
@@ -694,7 +756,26 @@ function LeaderboardsModule.new(): any
 			local userId = tonumber(entry.key)
 			if userId ~= nil and type(entry.value) == "number" then
 				local name = nameOf(userId, now)
-				table.insert(rows, { u = userId, n = name or tostring(userId), v = entry.value })
+				local pair
+				if b.tieBreak == "earliest" then
+					local read, record = repair.read(userId)
+					if not read then
+						return nil
+					end
+					pair = if type(record) == "table" and type(record.boards) == "table"
+						then record.boards[b.id]
+						else nil
+					if pair and pair.v ~= entry.value then
+						return nil
+					end
+				end
+				table.insert(rows, {
+					u = userId,
+					n = name or tostring(userId),
+					v = entry.value,
+					at = if pair then pair.at else nil,
+					revision = if pair then pair.revision else nil,
+				})
 				if name == nil then
 					table.insert(missing, userId)
 				end
@@ -727,30 +808,78 @@ function LeaderboardsModule.new(): any
 				)
 			end
 		end
+		Merge.sortRows(b.order, rows, b.tieBreak)
+		while #rows > b.topN do
+			table.remove(rows)
+		end
 		return rows
 	end
 
 	-- Daily/weekly: the best topN of every shard, merged. Returns rows or nil (a failed shard aborts).
 	local function readPeriodic(b: any, info: Period.Info): { Merge.Row }?
 		local lists: { { Merge.Row } } = {}
-		local direction = if b.order == "asc" then "asc" else "desc"
+		local scanned = 0
 		for shard = 0, b.shards - 1 do
-			local ok, entries = mapFor(`{b.id}/{info.id}/{shard}`).range(direction, b.topN)
-			if not ok or type(entries) ~= "table" then
-				return nil
-			end
 			local list: { Merge.Row } = {}
-			for _, entry in entries do
-				local userId = tonumber(entry.key)
-				local v = entry.value
-				if userId ~= nil and type(v) == "table" and type(v.v) == "number" then
-					local name = if type(v.n) == "string" then v.n else tostring(userId)
-					table.insert(list, { u = userId, n = name, v = v.v })
+			local source = mapFor(`{b.id}/{info.id}/{shard}`)
+			local lower, upper, boundary, previous = nil, nil, nil, nil
+			local seen = {}
+			while true do
+				local count = if b.tieBreak == "earliest"
+					then math.min(200, cfg.tieScanLimit - scanned + 1)
+					else b.topN
+				local ok, entries = source.range(b.order, count, lower, upper)
+				if not ok or type(entries) ~= "table" then
+					return nil
+				end
+				local complete = #entries < count
+				for _, entry in entries do
+					if seen[entry.key] then
+						return nil
+					end
+					seen[entry.key] = true
+					if previous and previous.key == entry.key and previous.sortKey == entry.sortKey then
+						return nil
+					end
+					previous = { key = entry.key, sortKey = entry.sortKey }
+					if boundary ~= nil and entry.sortKey ~= boundary then
+						complete = true
+						break
+					end
+					scanned += 1
+					if b.tieBreak == "earliest" and scanned > cfg.tieScanLimit then
+						return nil
+					end
+					local userId, value = tonumber(entry.key), entry.value
+					if userId and type(value) == "table" and type(value.v) == "number" then
+						table.insert(list, {
+							u = userId,
+							n = if type(value.n) == "string" then value.n else tostring(userId),
+							v = value.v,
+							at = value.at,
+							revision = value.revision,
+						})
+						if #list == b.topN then
+							boundary = entry.sortKey
+						end
+					end
+				end
+				if b.tieBreak ~= "earliest" or complete then
+					break
+				end
+				local last = entries[#entries]
+				if not last or last.sortKey == nil then
+					return nil
+				end
+				if b.order == "asc" then
+					lower = { key = last.key, sortKey = last.sortKey }
+				else
+					upper = { key = last.key, sortKey = last.sortKey }
 				end
 			end
 			table.insert(lists, list)
 		end
-		return Merge.mergeRows(b.order, b.topN, lists)
+		return Merge.mergeRows(b.order, b.topN, lists, b.tieBreak)
 	end
 
 	local function failRead(c: any): boolean
@@ -867,6 +996,7 @@ function LeaderboardsModule.new(): any
 
 	-- Yields. Reads the board, then schedules the next read (a failed read backs off).
 	local function refreshBoard(b: any): boolean
+		advanceRepair(ctx.now())
 		local ok, result = pcall(readBoard, b)
 		local c = cache[b.id]
 		if not ok then
@@ -1044,6 +1174,7 @@ function LeaderboardsModule.new(): any
 			publishAllMine()
 		end
 		local now = ctx.now()
+		advanceRepair(now)
 		stepBoards(now)
 		stepPlayers(now)
 	end
@@ -1087,7 +1218,7 @@ function LeaderboardsModule.new(): any
 			return false
 		end
 		local ps = players[player]
-		if ps ~= nil and b.mode ~= "set" then
+		if ps ~= nil and b.mode ~= "set" and b.tieBreak ~= "earliest" then
 			local normalized = Merge.normalize(value)
 			if normalized == nil then
 				warnOnce(
@@ -1159,7 +1290,19 @@ function LeaderboardsModule.new(): any
 		cfg = ctx.config
 		signals.BoardRefreshed = ctx.signals.new("BoardRefreshed")
 		idCounter += 1
-		myId = string.format("%x-%x-%x", math.random(0, 0x7fffffff), math.floor(os.clock() * 1000), idCounter)
+		local hasJob, jobId = pcall(function(): any
+			return (game :: any).JobId
+		end)
+		myId = if hasJob
+				and type(jobId) == "string"
+				and jobId ~= ""
+			then jobId
+			else string.format(
+				"%x-%x-%x",
+				math.random(0, 0x7fffffff),
+				math.floor(os.clock() * 1000),
+				idCounter
+			)
 
 		if cfg.flag ~= nil then
 			local ok, err = pcall(ctx.flags.isOn, cfg.flag)
@@ -1172,6 +1315,14 @@ function LeaderboardsModule.new(): any
 			table.insert(boardIds, id)
 		end
 		table.sort(boardIds)
+		local earliestIds = {}
+		for _, id in boardIds do
+			if boards[id].period == "allTime" and boards[id].tieBreak == "earliest" then
+				table.insert(earliestIds, id)
+			end
+		end
+		assert(#earliestIds <= 100, "Leaderboards: at most 100 earliest allTime boards")
+		repair = Repair.new(ctx, earliestIds, boards, storeFor)
 
 		ctx.console.register("refresh", function(_player: any, boardId: any): string
 			local b = boards[tostring(boardId)]

@@ -135,6 +135,18 @@ end
 
 delivery = Delivery.new({
 	now = now,
+	normalizePayload = function(kind: string, payload: any): any
+		if kind ~= "core_gift" or type(payload) ~= "table" or type(payload.item) ~= "table" then
+			return payload
+		end
+		local out = table.clone(payload)
+		out.item = table.clone(payload.item)
+		local id = out.item.itemId
+		if type(id) == "string" then
+			out.item.itemId = ctx.gameConfig.itemRenames[id] or id
+		end
+		return out
+	end,
 	delay = function(seconds: number, fn: () -> ())
 		task.delay(seconds, fn)
 	end,

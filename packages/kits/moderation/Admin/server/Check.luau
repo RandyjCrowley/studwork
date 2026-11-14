@@ -14,6 +14,7 @@
 local Check = {}
 
 Check.BUILT_IN = table.freeze({
+	"framework.console",
 	"ban",
 	"ban.permanent",
 	"kick",

@@ -27,7 +27,7 @@ function Sender.classify(ok: boolean, status: number?, reason: any): string
 		elseif reason == "not_allowed" or reason == "no_secret" or reason == "forbidden" then
 			return "unavailable"
 		end
-		return "retry" -- "failed": the transport raised (network)
+		return "uncertain" -- transport may have accepted; never blindly replay
 	end
 	if status == 429 or status >= 500 then
 		return "retry"
@@ -35,7 +35,7 @@ function Sender.classify(ok: boolean, status: number?, reason: any): string
 	if status >= 400 then
 		return "refused"
 	end
-	return "retry" -- a 3xx or 1xx is not an acceptance
+	return "uncertain" -- only an explicit retryable response permits another attempt
 end
 
 function Sender.backoff(retry: Retry, attempts: number): number

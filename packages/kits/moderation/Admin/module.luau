@@ -201,6 +201,7 @@ return StudWork.defineModule({
 					permissions = {
 						"ban",
 						"ban.permanent",
+						"framework.console",
 						"kick",
 						"mute",
 						"warn",

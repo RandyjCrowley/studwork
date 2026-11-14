@@ -22,9 +22,18 @@ extensions, the `run`/`fetch`/`panelOpen` actions, built-in actions, replication
 panel, cloned into staff PlayerGuis only) and `server/Panel/State.luau` (its pure view state),
 `client/init.luau`. Specs: `packages/kits/moderation/tests/Admin*.spec.luau`.
 
-## v1.9.0 generic console policy (implementation pending)
+## v1.9.0 generic console policy
 
 Admin consumes ctx.console.setAuthorizer and adds framework.console permission (owner/admin
 by default). Framework code never names this module. Its flag off restores the legacy rule;
 unresolved roles while on fail closed. See
 [module-api §25.6](../../../../docs/framework/module-api.md#256-generic-console-authorization-added-in-190).
+
+The outer hook delegates `admin`, `moderation` and `reports` commands with nil, preserving their
+real fine-grained handlers. Ordinary commands, including module-owned economy grants, require
+cached `can(player, "framework.console")`; `isStaff` is not authority and no lookup occurs in the
+callback. `ctx.framework.isAdmin(player)` exposes the same broad policy to custom modules.
+
+**Broad console authority is not action parity:** an allowed console handler may bypass panel
+`grant.max`, currency restrictions, action counters and audit sinks. The policy uses `can`, not
+`allow`, and does not promise those limits or audit behavior. Register only one authorizer.

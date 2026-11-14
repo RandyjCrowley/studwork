@@ -8,6 +8,7 @@ local H = require("packages/kits/moderation/tests/AdminHelpers.luau")
 local Admin = H.Admin
 
 local BUILT_IN = {
+	"framework.console",
 	"ban",
 	"ban.permanent",
 	"kick",
@@ -29,6 +30,7 @@ local BUILT_IN = {
 local GRANTED = {
 	owner = BUILT_IN,
 	admin = {
+		"framework.console",
 		"ban",
 		"ban.permanent",
 		"kick",

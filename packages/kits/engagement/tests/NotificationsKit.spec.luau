@@ -120,7 +120,13 @@ end
 local function dueKeys(h)
 	local out = {}
 	for _, e in h:sortedMap("Notifications", "due/0").entries() do
-		table.insert(out, e.key)
+		if e.value.terminal then
+			expect(type(e.value.retiredAt)).toBe("number")
+			expect(e.sortKey).toBe(e.value.retiredAt + 60)
+			expect(e.expiresAt <= e.value.retiredAt + 60).toBe(true)
+		else
+			table.insert(out, e.key)
+		end
 	end
 	return out
 end
@@ -358,7 +364,7 @@ end)
 
 describe("Notifications: failures and retries", function()
 	it(
-		"a 5xx or a network error queues the send with its attempt count; the ledger doesn't count it",
+		"a 5xx queues a retry, but uncertain transport never blindly replays; neither counts acceptance",
 		function()
 			local h, api, oc = boot()
 			oc.failNext(1, 503)
@@ -376,7 +382,13 @@ describe("Notifications: failures and retries", function()
 			expect(ledger(h, 7).c).toBe(1)
 			expect(#dueKeys(h)).toBe(0)
 			oc.raiseNext(1)
-			expect(select(2, api.send(8, "plain"))).toBe("queued")
+			local sent, detail = api.send(8, "plain")
+			expect(sent).toBe(false)
+			expect(detail).toBe("failed")
+			local requests = #oc.requests
+			poll(h, 600)
+			expect(#oc.requests).toBe(requests)
+			expect(ledger(h, 8).c).toBe(0)
 		end
 	)
 
@@ -446,7 +458,7 @@ describe("Notifications: failures and retries", function()
 		local h3, api3 = boot()
 		h3:sortedMap("Notifications", "due/0").failNext(9)
 		expect(select(2, api3.schedule(7, "plain", NOON + 60))).toBe("store_busy")
-		expect(ledger(h3, 7).q).toEqual({}) -- the ledger write was rolled back
+		expect(ledger(h3, 7)).toBe(nil) -- failed due preflight never writes a ledger
 	end)
 end)
 
@@ -697,7 +709,12 @@ describe("Notifications: scheduled sends", function()
 		poll(h, 700)
 		expect(#oc.requests).toBe(1)
 		-- the second was re-keyed to the next UTC day
-		local keys = h:sortedMap("Notifications", "due/0").entries()
+		local keys = {}
+		for _, entry in h:sortedMap("Notifications", "due/0").entries() do
+			if not entry.value.terminal then
+				table.insert(keys, entry)
+			end
+		end
 		expect(#keys).toBe(1)
 		expect(keys[1].sortKey).toBe(19001 * DAY)
 		h.clock = 19001 * DAY
@@ -1102,9 +1119,13 @@ describe("Notifications: the module's store budget (storeBudgets, module-api.md 
 		-- holds: the same user is refused again
 		expect(ledger(h, firstFull) == nil or next(ledger(h, firstFull).q) == nil).toBe(true)
 		expect(select(2, api.schedule(firstFull, "plain", NOON + 3600))).toBe("memory_budget")
-		-- a cancel gives its bytes back
+		-- A cancel leaves a 60-second generation marker before reclaiming its remaining bytes.
 		expect(api.cancel(landed[1], "plain")).toBe(true)
-		expect(api.schedule(firstFull, "plain", NOON + 3600)).toBe(true)
+		h.clock += 61 -- terminal marker expiry, not a later unconditional remove
+		local recovered, why = api.schedule(firstFull, "plain", NOON + 3600)
+
+		expect(recovered).toBe(true)
+		expect(why).toBe(nil)
 	end)
 
 	it("a roomy share (the default 25%) takes the same schedules", function()
@@ -1124,7 +1145,7 @@ describe("Notifications: the module's store budget (storeBudgets, module-api.md 
 				if ok then
 					sent += 1
 				else
-					expect(reason).toBe("store_busy")
+					expect(reason).toBe("memory_budget")
 					busy += 1
 				end
 			end

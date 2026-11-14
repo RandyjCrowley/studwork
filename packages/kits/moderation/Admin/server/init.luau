@@ -1727,6 +1727,16 @@ function Server.new(): any
 		if #errors > 0 then
 			error("[Admin] " .. table.concat(errors, "; "), 0)
 		end
+		ctx.console.setAuthorizer(function(player: any, command: string?): boolean?
+			if not isOn() then
+				return nil
+			end
+			local prefix = if command then string.match(command, "^(%S+)") else nil
+			if prefix == "admin" or prefix == "moderation" or prefix == "reports" then
+				return nil -- these handlers retain their finer permissions and action limits
+			end
+			return api.can(player, "framework.console") -- cached facts only, never allow/action accounting
+		end)
 		created.StaffJoined = ctx.signals.new("StaffJoined")
 		registerConsole()
 

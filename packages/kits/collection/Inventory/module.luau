@@ -85,6 +85,16 @@ return StudWork.defineModule({
 		version = 1,
 		default = { inventory = {} },
 		migrations = { [1] = migrate1 },
+		beforeSanitize = function(section: any, info: any): any
+			if type(section.inventory) == "table" then
+				for _, instance in section.inventory do
+					if type(instance) == "table" and type(instance.itemId) == "string" then
+						instance.itemId = info.gameConfig.itemRenames[instance.itemId] or instance.itemId
+					end
+				end
+			end
+			return section
+		end,
 		sanitize = sanitize,
 		replicate = { "inventory" },
 	},
