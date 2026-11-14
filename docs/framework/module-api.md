@@ -1966,7 +1966,10 @@ phase headroom skips polling even if there are range units alone. Empty servers 
 one candidate; the default base of 20 fits this nominal 12-unit path, not every retry.
 
 Before POST the record-read, record-update and terminal-update tickets remain untouched
-(five units), in addition to the durable recipient intent prerequisite. Post-2xx failure queues
+(five units), in addition to the durable recipient intent prerequisite. After the last yielding
+prerequisite, scheduled sends sample fresh `ctx.now()`, reject `now > generation.staleAt`, and
+enter request issuance without another kit-side yield; a stale winner must not send.
+Post-2xx failure queues
 record-only retries with newly acquired **separate** tickets on later polls; never retry HTTP
 for lack of acknowledgement units. Definitive retryable HTTP classification needs its own
 durable state before any next attempt. Shared intent operations consume standard DataStore

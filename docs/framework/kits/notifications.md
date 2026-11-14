@@ -509,7 +509,12 @@ Retain intents until `now > staleAt` **and** retirement/replacement/absence of t
 has been confirmed; logical retirement suffices, physical deletion is not required. A failed
 read/update is not confirmation. Expired due entries are checked for staleness **before**
 consulting or creating intents, including delayed retry jobs, so pruning an expired fence
-cannot reauthorize it. Limit facts retain the longest daily/gap/template cooldown horizon.
+cannot reauthorize it. Every scheduled POST path must also sample fresh `ctx.now()` **after
+its last yielding prerequisite**, including intent writes, ambiguous-write reconciliation and
+shared reads: reject `now > generation.staleAt`, then enter request issuance without another
+kit-side yield (including secret/helper lookup). Keep that generation deadline immutable;
+never reuse the pre-call time. A resumed stale winner becomes retirement/record-only work.
+Limit facts retain the longest daily/gap/template cooldown horizon.
 Cap per-recipient intents to `schedule.maxPerPlayer` plus one immediate attempt; over cap
 refuse with store_busy, never evict an uncertain live intent.
 
