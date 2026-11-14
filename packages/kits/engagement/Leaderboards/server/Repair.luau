@@ -3,6 +3,22 @@
 -- traversal and per-user board suboperations. Each slice reserves worst-case facade attempts.
 local Achievement = require(script.Parent.Achievement)
 local Repair = {}
+-- Nil is an incomplete enrollment, not corruption. Present nodes contain only digit -> true.
+-- Validate the entire shape before cloning: ignoring unknown fields could hide durable edges.
+local function malformed(raw: any): boolean
+	if raw == nil then
+		return false
+	end
+	if type(raw) ~= "table" then
+		return true
+	end
+	for edge, value in raw do
+		if type(edge) ~= "string" or string.match(edge, "^%d$") == nil or value ~= true then
+			return true
+		end
+	end
+	return false
+end
 function Repair.new(ctx: any, boardIds: { string }, boards: any, storeFor: (string) -> any): any
 	local self = {}
 	local enrolled = {}
@@ -20,11 +36,17 @@ function Repair.new(ctx: any, boardIds: { string }, boards: any, storeFor: (stri
 		for depth = 0, 15 do
 			local key = if depth == 0 then "r" else "r/" .. string.sub(digits, 1, depth)
 			local edge = string.sub(digits, depth + 1, depth + 1)
+			local corrupt = false
 			local ok = ctx.data.shared.update(key, function(raw: any): any
-				local node = if type(raw) == "table" then table.clone(raw) else {}
+				corrupt = malformed(raw)
+				assert(not corrupt, "malformed repair directory node")
+				local node = if raw == nil then {} else table.clone(raw)
 				node[edge] = true
 				return node
 			end)
+			if corrupt then
+				ctx.log.warn(`leaderboard repair: malformed directory node '{key}'; enrollment refused`)
+			end
 			if not ok then
 				return false
 			end
@@ -55,6 +77,44 @@ function Repair.new(ctx: any, boardIds: { string }, boards: any, storeFor: (stri
 		return storeFor(job.board.id).set(tostring(job.userId), row.boards[job.board.id].v) == true
 	end
 	local stack: { any } = { { prefix = "", children = nil, index = 1 } }
+	-- Failed directory frames remain owned independently of the DFS pass. A deduplicated FIFO
+	-- retries at most one per slice, after refreshSeconds, so one corrupt branch cannot pin
+	-- healthy siblings (or be mistaken for a completed empty subtree). Memory grows only with
+	-- outstanding failed nodes; membership and persisted malformed values are never rewritten.
+	local pending: { [string]: any } = {}
+	local retryHead: any = nil
+	local retryTail: any = nil
+	local function defer(frame: any)
+		if pending[frame.prefix] ~= nil then
+			return
+		end
+		pending[frame.prefix] = frame
+		frame.retryAt = ctx.now() + ctx.config.refreshSeconds
+		frame.next = nil
+		if retryTail then
+			retryTail.next = frame
+		else
+			retryHead = frame
+		end
+		retryTail = frame
+	end
+	local function load(frame: any): boolean
+		local key = if frame.prefix == "" then "r" else "r/" .. frame.prefix
+		local read, raw = ctx.data.shared.get(key)
+		if not read or malformed(raw) then
+			local reason = if read then "malformed" else "unreadable"
+			ctx.log.warn(`leaderboard repair: {reason} directory node '{key}'; cursor retained for retry`)
+			return false
+		end
+		frame.children = {}
+		for digit = 0, 9 do
+			local edge = tostring(digit)
+			if raw ~= nil and raw[edge] == true then
+				table.insert(frame.children, edge)
+			end
+		end
+		return true
+	end
 	local user: any = nil
 	local busy = false
 	local lastAttempts = 0
@@ -75,6 +135,21 @@ function Repair.new(ctx: any, boardIds: { string }, boards: any, storeFor: (stri
 			return true
 		end
 		local ok, err = pcall(function()
+			local retry = retryHead
+			if retry ~= nil and ctx.now() >= retry.retryAt and take(4) then
+				local loaded = load(retry) -- retain queue ownership even if the facade unexpectedly throws
+				retryHead = retry.next
+				if retryHead == nil then
+					retryTail = nil
+				end
+				retry.next = nil
+				pending[retry.prefix] = nil
+				if loaded then
+					table.insert(stack, retry)
+				else
+					defer(retry)
+				end
+			end
 			while remaining > 0 do
 				if user then
 					if user.phase == "canonical" then
@@ -174,24 +249,20 @@ function Repair.new(ctx: any, boardIds: { string }, boards: any, storeFor: (stri
 					if #frame.prefix == 16 then
 						table.remove(stack)
 						user = { id = tonumber(frame.prefix), index = 1, phase = "canonical" }
+					elseif
+						pending[frame.prefix] ~= nil
+						or (frame.children ~= nil and frame.index > #frame.children)
+					then
+						-- Either exhausted or still owned by the retry FIFO, never an empty success.
+						table.remove(stack)
 					elseif frame.children == nil then
 						if not take(4) then
 							break
 						end
-						local read, raw =
-							ctx.data.shared.get(if frame.prefix == "" then "r" else "r/" .. frame.prefix)
-						if not read then
-							break
+						if not load(frame) then
+							table.remove(stack)
+							defer(frame)
 						end
-						frame.children = {}
-						for digit = 0, 9 do
-							local edge = tostring(digit)
-							if type(raw) == "table" and raw[edge] == true then
-								table.insert(frame.children, edge)
-							end
-						end
-					elseif frame.index > #frame.children then
-						table.remove(stack)
 					else
 						local edge = frame.children[frame.index]
 						frame.index += 1
