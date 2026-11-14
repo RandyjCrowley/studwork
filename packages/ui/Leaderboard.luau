@@ -36,7 +36,7 @@ export type Props = {
 	selfUserId: number?,
 	selfValue: number?,
 	selfRank: number?,
-	format: ("number" | "time")?,
+	format: ("number" | "time" | "centiseconds")?,
 	emptyText: string?,
 	size: UDim2?,
 	layoutOrder: number?,

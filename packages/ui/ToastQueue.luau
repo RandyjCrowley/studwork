@@ -26,6 +26,7 @@ export type Queue = {
 	maxVisible: number,
 	duration: number,
 	maxPending: number,
+	heldAt: number?,
 }
 
 export type Options = { maxVisible: number?, duration: number?, maxPending: number? }
@@ -50,6 +51,9 @@ end
 
 local function promote(q: Queue, now: number): boolean
 	local changed = false
+	if q.heldAt ~= nil then
+		return false
+	end
 	while #q.visible < q.maxVisible and #q.pending > 0 do
 		local t = table.remove(q.pending, 1) :: Toast
 		t.expiresAt = now + q.duration
@@ -63,7 +67,7 @@ function ToastQueue.push(q: Queue, text: string, now: number, rarity: string?): 
 	for _, t in q.visible do
 		if t.text == text and t.rarity == rarity then
 			t.count += 1
-			t.expiresAt = now + q.duration
+			t.expiresAt = (q.heldAt or now) + q.duration
 			return t.id
 		end
 	end
@@ -76,14 +80,33 @@ function ToastQueue.push(q: Queue, text: string, now: number, rarity: string?): 
 	local id = q.nextId
 	q.nextId += 1
 	table.insert(q.pending, { id = id, text = text, rarity = rarity, count = 1, expiresAt = math.huge })
+	promote(q, now)
 	while #q.pending > q.maxPending do
 		table.remove(q.pending, 1)
 	end
-	promote(q, now)
 	return id
 end
 
+function ToastQueue.setHeld(q: Queue, held: boolean, now: number): boolean
+	if held and q.heldAt == nil then
+		q.heldAt = now
+		return true
+	elseif not held and q.heldAt ~= nil then
+		local elapsed = math.max(0, now - q.heldAt)
+		q.heldAt = nil
+		for _, toast in q.visible do
+			toast.expiresAt += elapsed
+		end
+		promote(q, now)
+		return true
+	end
+	return false
+end
+
 function ToastQueue.tick(q: Queue, now: number): boolean
+	if q.heldAt ~= nil then
+		return false
+	end
 	local changed = false
 	for i = #q.visible, 1, -1 do
 		if q.visible[i].expiresAt <= now then
@@ -108,6 +131,9 @@ function ToastQueue.dismiss(q: Queue, id: number, now: number): boolean
 end
 
 function ToastQueue.nextDeadline(q: Queue): number?
+	if q.heldAt ~= nil then
+		return nil
+	end
 	local best: number? = nil
 	for _, t in q.visible do
 		if best == nil or t.expiresAt < best then

@@ -36,9 +36,13 @@ end
 
 function LeaderboardFormat.value(v: number, format: string?): string
 	if v ~= v or v == math.huge or v == -math.huge then
-		return "0"
+		return if format == "centiseconds" then "0:00.00" else "0"
 	end
 	local whole = math.floor(v)
+	if format == "centiseconds" then
+		local cs = math.max(0, whole)
+		return string.format("%d:%02d.%02d", cs // 6000, (cs // 100) % 60, cs % 100)
+	end
 	if format == "time" then
 		local seconds = math.max(0, whole)
 		local h = seconds // 3600

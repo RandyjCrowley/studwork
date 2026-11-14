@@ -11,6 +11,25 @@ local Strings = require("packages/ui/Strings.luau")
 local Theme = require("packages/framework/shared/Theme.luau")
 
 describe("LeaderboardFormat.value", function()
+	it("formats finite centiseconds and invalid numbers", function()
+		for _, case in
+			{
+				{ 0, "0:00.00" },
+				{ 99, "0:00.99" },
+				{ 100, "0:01.00" },
+				{ 5999, "0:59.99" },
+				{ 6000, "1:00.00" },
+				{ 360000, "60:00.00" },
+				{ 123.9, "0:01.23" },
+				{ -1, "0:00.00" },
+				{ 0 / 0, "0:00.00" },
+				{ math.huge, "0:00.00" },
+				{ -math.huge, "0:00.00" },
+			}
+		do
+			expect(Format.value(case[1], "centiseconds")).toBe(case[2])
+		end
+	end)
 	it("number: whole numbers with thousands separators", function()
 		expect(Format.value(0)).toBe("0")
 		expect(Format.value(999)).toBe("999")
@@ -37,6 +56,17 @@ describe("LeaderboardFormat.value", function()
 end)
 
 describe("LeaderboardFormat.plan", function()
+	it("formats rows and pinned self alike without reordering", function()
+		local plan = Format.plan({
+			rows = { { userId = 2, value = 5999 }, { userId = 1, value = 6000 } },
+			selfUserId = 3,
+			selfValue = 99,
+			format = "centiseconds",
+		})
+		expect(plan.rows[1].value).toBe("0:59.99")
+		expect(plan.rows[2].value).toBe("1:00.00")
+		expect(plan.pinned.value).toBe("0:00.99")
+	end)
 	local rows = {
 		{ rank = 1, userId = 10, name = "Ann", value = 5000 },
 		{ rank = 2, userId = 20, name = "Bea", value = 40 },
