@@ -49,6 +49,28 @@ return StudWork.defineModule({
 		key = "mail",
 		version = 1,
 		default = { mail = { seen = {}, attempts = {}, dead = {} } },
+		beforeSanitize = function(section: any, info: any): any
+			local mail = section.mail
+			if type(mail) == "table" then
+				for _, name in { "outbox", "box", "dead", "sent" } do
+					if type(mail[name]) == "table" then
+						for _, entry in mail[name] do
+							if
+								type(entry) == "table"
+								and entry.kind == "core_gift"
+								and type(entry.payload) == "table"
+							then
+								local item = entry.payload.item
+								if type(item) == "table" and type(item.itemId) == "string" then
+									item.itemId = info.gameConfig.itemRenames[item.itemId] or item.itemId
+								end
+							end
+						end
+					end
+				end
+			end
+			return section
+		end,
 		replicate = false,
 	},
 	client = "Mail",

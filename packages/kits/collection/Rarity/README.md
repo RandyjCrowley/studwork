@@ -49,3 +49,8 @@ v1.3.1 (R19): replaces the framework Blink event `RequestRoll`.
 
 The server API exposes MAX_LUCK directly from RollMath (currently 100); no odds/disclosure
 rules change. See [module-api §25.3](../../../../docs/framework/module-api.md#253-rarity-and-plot-presentation-added-in-190).
+
+## Luck cap
+
+The real server API exposes `Rarity.MAX_LUCK`, taken from the same internal constant used by
+roll luck sanitization. This adds no client API guarantee and does not change roll odds or limits.

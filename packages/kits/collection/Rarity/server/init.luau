@@ -103,7 +103,7 @@ function Rarity.new(): any
 	local nextNumber = newRng()
 
 	local part: any = {}
-	local api: any = {}
+	local api: any = { MAX_LUCK = RollMath.MAX_LUCK }
 
 	local function tierOf(itemId: string): string?
 		return itemTier[itemId]

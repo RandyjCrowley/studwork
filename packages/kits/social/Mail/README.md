@@ -175,3 +175,11 @@ receiver's `seen`/`box` turns it into a duplicate.
 Mail normalizes only core_gift payload.item.itemId from GameConfig.itemRenames in saved
 queues and at receive/claim/return boundaries. Identity/dedupe and source remain unchanged;
 paid gifts remain forbidden. See [module-api §25.1](../../../../docs/framework/module-api.md#251-item-id-renames-and-the-load-transform-added-in-190).
+
+## Item-id renames
+
+`GameConfig.itemRenames` normalizes only `core_gift` payloads (`payload.item.itemId`) in saved
+outbox, mailbox, dead-letter and sent/reclamation entries. Delivery and claim also normalize a
+copied payload, covering messages already in the platform queue and escrow returns. Message ids
+and historical payload fields are unchanged; custom mail kinds are untouched. Inventory retains
+its existing acquisition-time rule on actual delivery and refuses incoming paid-source gifts.

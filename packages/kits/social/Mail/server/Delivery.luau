@@ -76,6 +76,7 @@ export type Deps = {
 	onBoxChanged: ((player: any, held: boolean) -> ())?, -- after a committed box change
 	take: ((player: any, msg: any) -> string)?, -- tracked message owner (may yield), see header
 	consumed: ((player: any, msg: any) -> ())?, -- a tracked message was consumed
+	normalizePayload: ((kind: string, payload: any) -> any)?, -- detached normalization at receive/claim
 }
 
 type Message = {
@@ -487,7 +488,9 @@ function Delivery.new(deps: Deps)
 		return {
 			id = id,
 			kind = raw.kind,
-			payload = raw.payload,
+			payload = if deps.normalizePayload
+				then deps.normalizePayload(raw.kind, raw.payload)
+				else raw.payload,
 			sentAt = sentAt,
 			tracked = raw.t == true,
 			from = if type(raw.from) == "number" then raw.from else nil,
@@ -584,7 +587,10 @@ function Delivery.new(deps: Deps)
 		lockTable[id] = true
 		local previous = if type(mail.attempts) == "table" then tonumber(mail.attempts[id]) or 0 else 0
 		local info: Info = { id = id, kind = entry.kind, sentAt = entry.sentAt, attempt = previous + 1 }
-		local outcome, failure = runHandlers(list, player, entry.payload, info)
+		local payload = if deps.normalizePayload
+			then deps.normalizePayload(entry.kind, entry.payload)
+			else entry.payload
+		local outcome, failure = runHandlers(list, player, payload, info)
 		lockTable[id] = nil
 		if stopped or not deps.isActive(player) then
 			return false, "not_loaded"
