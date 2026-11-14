@@ -14,7 +14,7 @@ ledger, claims, retries, poll), and the pure rules `Templates`, `Ledger`, `Quiet
 (the seam over `ExperienceNotificationService`). Specs: `../tests/Notifications{Rules,Kit,Sim}.spec.luau`,
 everything mocked (no Roblox call).
 
-## v1.9.0 accepted-send safety (implementation pending)
+## v1.9.0 accepted-send safety
 
 Pre-acquire separate operation tickets (12 nominal units for one row) before polling. Durable generation intents suppress
 replay; after 2xx retry only acknowledgement/cleanup, never HTTP. A pre-POST crash can lose a
@@ -22,3 +22,10 @@ send; this is the intentional availability trade-off, not exactly-once delivery.
 generations by matching atomic terminal updates, never remove a reusable key unconditionally.
 Placeholder first-use messages are info lines, not warnings. See
 [Notifications design](../../../../docs/framework/kits/notifications.md#v190-accepted-send-safety-design-contract-implementation-pending).
+
+The final fresh clock check runs after intent reads/writes, reconciliation and secret initialization,
+immediately before entering the warmed request wrapper. The original generation deadline is never
+extended. Explicit 429/5xx responses permit retries only after durable classification; an unknown
+transport result does not. Terminal markers expire after 60 seconds. Accepted completion retries
+retain the original acceptance time and cannot enter the HTTP path. Each one-row poll reserves
+seven independent tickets (2,2,1,2,1,2,2 units); the last five remain protected until POST.

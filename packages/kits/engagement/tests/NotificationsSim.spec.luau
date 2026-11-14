@@ -68,7 +68,15 @@ local function ledger(w, userId)
 end
 
 local function due(w)
-	return w.memoryStores.sortedMap("SW/Notifications/due/0").entries()
+	local active = {}
+	for _, entry in w.memoryStores.sortedMap("SW/Notifications/due/0").entries() do
+		if entry.value.terminal then
+			expect(entry.sortKey).toBe(entry.value.retiredAt + 60)
+		else
+			table.insert(active, entry)
+		end
+	end
+	return active
 end
 
 local function ranges(w)
@@ -113,26 +121,32 @@ describe("Notifications across servers", function()
 		expect(#w:errors()).toBe(0)
 	end)
 
-	it("a server that dies after its claim: the other sends once the lease has run out", function()
-		local w = world()
-		local oc = fakeOc()
-		local a = boot(w, oc, { hold = 600 }) -- its request never finishes
-		expect(a:use("Notifications").schedule(7, "egg", w:now() + 5)).toBe(true)
-		w:advance(10)
-		local claimed = due(w)[1]
-		expect(claimed).never.toBe(nil)
-		expect(claimed.sortKey > w:now()).toBe(true) -- claimed: out of the due window
-		expect(ledger(w, 7).r).never.toBe(nil) -- and reserved
-		a:crash()
-		boot(w, oc)
-		w:advance(30)
-		expect(#oc.requests).toBe(0) -- still inside the lease
-		w:advance(80)
-		expect(sentTo(oc, 7)).toBe(1)
-		expect(ledger(w, 7).c).toBe(1)
-		expect(#due(w)).toBe(0)
-		expect(#w:errors()).toBe(0)
-	end)
+	it(
+		"a server that dies after durable intent and request entry loses delivery instead of permitting takeover",
+		function()
+			local w = world()
+			local oc = fakeOc()
+			local a = boot(w, oc, { hold = 600 }) -- its request never finishes
+			expect(a:use("Notifications").schedule(7, "egg", w:now() + 5)).toBe(true)
+			w:advance(10)
+			local claimed = due(w)[1]
+			expect(claimed).never.toBe(nil)
+			expect(claimed.sortKey > w:now()).toBe(true) -- claimed: out of the due window
+			expect(ledger(w, 7).r).never.toBe(nil) -- and reserved
+			a:crash()
+			boot(w, oc)
+			w:advance(30)
+			expect(#oc.requests).toBe(0) -- still inside the lease
+			w:advance(80)
+			expect(sentTo(oc, 7)).toBe(0)
+			expect(ledger(w, 7).c).toBe(0)
+			local durable = w:peek("StudWorkShared_sim", "Notifications/n/7")
+			local _, intent = next(durable.intents)
+			expect(intent.state).toBe("sending")
+			expect(#due(w)).toBe(0)
+			expect(#w:errors()).toBe(0)
+		end
+	)
 
 	it(
 		"a 5xx on one server, a 2xx on another: the attempt count is carried, the ledger counts once",

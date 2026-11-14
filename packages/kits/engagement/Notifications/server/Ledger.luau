@@ -25,6 +25,8 @@ export type Entry = {
 	l: number,
 	t: { [string]: number },
 	q: { [string]: number },
+	qg: { [string]: string },
+	a: { [string]: number },
 	r: { by: string, untilAt: number }?,
 	o: number?,
 }
@@ -55,13 +57,21 @@ end
 
 -- A clean copy of whatever the map held (nil = a recipient never seen).
 function Ledger.normalize(old: any): Entry
-	local e: Entry = { d = 0, c = 0, l = 0, t = {}, q = {}, r = nil, o = nil }
+	local e: Entry = { d = 0, c = 0, l = 0, t = {}, q = {}, qg = {}, a = {}, r = nil, o = nil }
 	if type(old) ~= "table" then
 		return e
 	end
 	e.d, e.c, e.l = num(old.d), num(old.c), num(old.l)
 	e.t = copyNumbers(old.t)
 	e.q = copyNumbers(old.q)
+	e.a = copyNumbers(old.a)
+	if type(old.qg) == "table" then
+		for k, v in old.qg do
+			if type(k) == "string" and type(v) == "string" then
+				e.qg[k] = v
+			end
+		end
+	end
 	local r = old.r
 	if type(r) == "table" and type(r.by) == "string" and type(r.untilAt) == "number" then
 		e.r = { by = r.by, untilAt = r.untilAt }
@@ -85,7 +95,7 @@ end
 function Ledger.prune(e: Entry, now: number, staleSeconds: number)
 	for key, at in e.q do
 		if at + staleSeconds < now then
-			e.q[key] = nil
+			e.q[key], e.qg[key] = nil, nil
 		end
 	end
 	local r = e.r
@@ -170,12 +180,14 @@ end
 function Ledger.commit(old: Entry, key: string?, templateKey: string, now: number): Entry
 	local e = Ledger.normalize(old)
 	local today = now // DAY
-	if e.d ~= today then
+	if e.d < today then
 		e.d, e.c = today, 0
 	end
-	e.c += 1
-	e.l = now
-	e.t[templateKey] = now
+	if e.d == today then
+		e.c += 1
+	end
+	e.l = math.max(e.l, now)
+	e.t[templateKey] = math.max(e.t[templateKey] or 0, now)
 	e.r = nil
 	if key ~= nil then
 		e.q[key] = nil
