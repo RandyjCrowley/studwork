@@ -59,13 +59,7 @@ Admin = {
 TextFilter = { maxLength = 200 },
 ```
 
-**Trying the kit before it is released.** A game pins StudWork at a release tag, and
-`tools/new-project --tag` accepts only a tag that exists in the `--url` repo, so a kit that is still
-on a branch can't be pinned directly (a `--ref` option is proposed in the pending file). Until then:
-clone the branch locally (`git clone --branch <branch> <studwork-url> studwork-src`), make a local
-annotated tag in that clone only (`git -C studwork-src tag -a v1.7.99 -m "local trial"`; never
-push it), and run `studwork-src/tools/new-project <path> --url studwork-src --tag v1.7.99`.
-Throw the project away once the release tag exists; never publish a game pinned to a local tag.
+**Trying an unreleased branch.** `tools/new-project <path> --url <studwork-url> --ref <branch-or-commit>` creates a development pin at a detached commit. Lint and publish refuse that pin; use a release tag before publishing.
 
 ```lua
 -- spec sketch (the kit's real specs: packages/kits/moderation/tests/*.spec.luau)
@@ -187,16 +181,15 @@ Rules that hold for every staff action:
 - **Admin off.** A module can't read the framework's top-level `ServerConfig.admins` (it only sees
   `ctx.serverConfig`, its own part), so the fallback list is per module:
   `ServerConfig.Moderation.admins` and `ServerConfig.Reports.admins` (`{ number }`). A shared
-  `ctx.framework.isAdmin(player)` is proposed in the pending file, not done. With Admin off there
+  `ctx.framework.isAdmin(player)` exposes the framework console policy to modules, but does not replace those kit fallback lists. With Admin off there
   are **no per-staff limits** (`actionsPerMinute`, `bansPerHour`): Net limits only cover client
   requests, so a fallback admin acting through your own server code is not rate-limited by the
   kit. Keep Admin on for any game with more than a trusted handful of staff.
 - **The console is server-only.** The framework's console runs a command without a player, so
   every kit console command acts as `by = "console"`: whoever can run server code (the Studio
   command bar, the developer console with edit access) can use it. A command given a player is
-  checked like that player's staff request. The framework's own console commands (`economy
-  grant`, `data dump`, ...) keep the framework's admin rule; no framework hook lets Admin's roles
-  govern them (proposed, not done).
+  checked like that player's staff request. Admin registers the generic console authorizer;
+  its `framework.console` permission governs player-invoked framework commands as well.
 
 ### Built-in permissions and role defaults
 
@@ -1226,7 +1219,7 @@ a real group; voice mute through `AudioDeviceInput` access lists; `TextSource.Ca
 platform-integrated chat; the panel's feel on a phone. These go on the live checklist in
 [manual-qa.md](../../manual-qa.md) (entries proposed in the pending file).
 
-## v1.9.0 shared reads and framework console (design contract; implementation pending)
+## v1.9.0 shared reads and framework console
 
 The proposals in §24.6 are frozen in [module-api §25.5–§25.6](../module-api.md#255-read-only-durable-shared-reads-added-in-190).
 `ctx.data.shared.get` is a read, never an update returning old; failure is distinct from a

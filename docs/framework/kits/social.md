@@ -87,7 +87,7 @@ function M.init(ctx)
 end
 ```
 
-## v1.9.0 queued gift renames (design contract; implementation pending)
+## v1.9.0 queued gift renames
 
 Mail applies top-level `GameConfig.itemRenames` only to `core_gift` payload.item.itemId, in its
 own saved outbox, held box and dead letters and again before receive/claim/return validation.

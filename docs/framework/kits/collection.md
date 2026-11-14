@@ -151,7 +151,7 @@ ctx.tx(player, function(tx)
 end)
 ```
 
-## v1.9.0 additions (design contract; implementation pending)
+## v1.9.0 additions
 
 - Rarity's server public API gains `MAX_LUCK: number`, directly from its roll-math cap (100).
   Read `StudWork.use(Rarity).MAX_LUCK`; do not mirror a kit-internal constant. This does not

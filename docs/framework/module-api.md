@@ -1598,10 +1598,7 @@ end
 
 ## 25. Additions in v1.9.0 (added in 1.9.0: save renames, precise boards, configurable presentation and generic authorization)
 
-This section specifies the additive v1.9.0 surfaces. Framework providers, tools and UI/Plot
-are present in this development checkout. Inventory, Mail, Rarity, Leaderboards, Admin and
-Notifications consumers are still being integrated and verified; their descriptions below are
-the intended contracts, not a claim that those kit changes are available in this checkout yet.
+This section specifies the additive v1.9.0 surfaces and their consuming kit contracts.
 Earlier sections remain valid; §24.6's proposals are specified here. No new kit, remote, purchase
 capability or permission to write another module's section is introduced. Kit-specific behaviour
 is documented here for coordination and on the linked kit pages; framework implementations
@@ -1770,9 +1767,10 @@ Storage and compatibility:
   on the submit path; partial work defers rather than silently skipping enrollment. Directory traversal
   costs one fresh shared read per visited node; inspecting one user costs one shared read,
   up to one ordered get per configured earliest all-time board (maximum 100), and, per
-  mismatched index, one ordered write plus one fresh shared revalidation read. All attempts
-  and bounded retries consume existing standard DataStore/ordered budgets, not MemoryStore
-  reservations and not a new exemption from player-save headroom. The 32-attempt slice spans
+  mismatched index, one ordered write plus one fresh shared revalidation read. The kit reserves worst-case retry attempts within its slice. Shared reads use platform read
+  budget but have no local StoreBudget admission; ordered operations use existing ordered-store
+  admission. Platform throttling and bounded retry/backoff still apply. These are not MemoryStore
+  reservations. The 32-attempt slice spans
   users/boards across intervals; never try 100 boards atomically or hide retries in the budget.
   The directory has no TTL; no active/uncertain repair is dropped to bound work. Periodic
   records keep their existing period TTL, not this all-time discovery lifecycle.

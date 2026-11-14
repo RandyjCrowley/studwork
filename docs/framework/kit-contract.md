@@ -434,7 +434,7 @@ v1.8.0 kits add the widgets `"Quests.tracker"`, `"Quests.button"`, `"Goals.goal"
 and `"Companions.open"`, and the screens `"Quests"`, `"Companions"`, `"Codes"`, `"Settings"`,
 `"ModerationNotice"` and `"Report"`.
 
-## v1.9.0 additions (design contract; implementation pending)
+## v1.9.0 additions
 
 - Rarity: server API MAX_LUCK is the roll math's cap, currently 100.
 - Inventory/Mail: top-level itemRenames normalize existing copies/queued core_gift ids without

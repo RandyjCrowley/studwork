@@ -449,7 +449,7 @@ The real Open Cloud response shapes and error codes, whether a non-opted-in reci
 error or a silent success, actual delivery, the launch data round trip (`GetJoinData`), and the
 prompt's look. These are on the live checklist in [manual-qa.md](../../manual-qa.md).
 
-## v1.9.0 accepted-send safety (design contract; implementation pending)
+## v1.9.0 accepted-send safety
 
 The protocol in [module-api §25.7](../module-api.md#257-memorystore-unit-reservations-added-in-190)
 supplements the pre-v1.9.0 steps above. A local budget check alone is not a durability guarantee:
@@ -537,7 +537,6 @@ repeat an externally accepted operation that returned no 2xx; no end-to-end prov
 idempotency is assumed. This intentionally replaces the old claim that every crash window
 is at-least-once. This intentional availability contract prefers a missed notification over a
 duplicate in the crash/uncertain-transport window; this is the chosen design.
-Implementation and runtime verification remain pending.
 
 Pre-acquire separate operation tickets before **any** range/claim: range 2 for one row, claim
 update 2, recipient ledger get 1/update 2, record get 1/update 2, terminal due update 2. The

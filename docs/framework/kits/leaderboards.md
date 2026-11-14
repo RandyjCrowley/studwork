@@ -257,7 +257,7 @@ with and without their modules (boot error); many sim servers keep the top map n
 Real OrderedDataStore and MemoryStore throttling under load, name lookup latency, the 3D
 board's look on devices. Live checklist: [manual-qa.md](../../manual-qa.md), "New in v1.7.0".
 
-## v1.9.0 precision and ties (design contract; implementation pending)
+## v1.9.0 precision and ties
 
 Board config gains `tieBreak = "userId" | "earliest"` (default userId); the module gains
 `tieScanLimit = 1000` (100..10000). See [module-api §25.2](../module-api.md#252-leaderboards-and-complete-boundary-ties-added-in-190)
