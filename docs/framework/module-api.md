@@ -1830,17 +1830,24 @@ The engine server console (`caller=nil`) remains trusted and does not call the a
 it is not a client-accessible remote. Command strings are canonical registered keys such as
 `"data dump"`, never the raw argument line. Arguments are not exposed to authorization hooks.
 
-Framework-owned commands check the effective authorizer before handler invocation, replacing
-ad-hoc allow-list checks that could veto an authorized role. Module commands keep their
-existing handlers/permission rules unless registered with adminOnly=true; that option checks
-this same effective rule first. Refusal returns `(false,"no_permission")` from the runtime's
-console dispatcher. Existing pcall/execution result semantics are otherwise unchanged.
+Every registered command with a player caller consults the installed authorizer before its
+handler: false denies even a module-owned command, true passes this outer gate, and nil uses
+the existing fallback. For framework-owned commands and module commands with adminOnly=true,
+that fallback is the legacy admin rule; for other existing module commands it is their
+existing handler/permission behaviour. Without a policy, those existing module commands are
+unchanged. A true outer result never skips a module handler's own finer checks. Framework
+built-ins replace ad-hoc allow-list checks that would veto an authorized role. Refusal returns
+`(false,"no_permission")` from the runtime's console dispatcher. Existing pcall/execution result semantics are otherwise unchanged.
 A permission check is not an action counter: rate limits and audit remain the caller's job.
 
 The Admin module is a **consumer**: it registers the generic callback and a `framework.console`
 permission (default owner/admin, never helper/moderator). When enabled and its flag is on it
-returns `Admin.can(player,"framework.console")`, failing closed while roles are unresolved;
-when its flag is off it returns nil, restoring the legacy rule. The permission grants broad
+returns `Admin.can(player,"framework.console")` for ordinary console commands and isAdmin
+queries, failing closed while roles are unresolved. For commands under the Admin, Moderation
+and Reports prefixes it returns nil, leaving their existing fine-grained handler checks in
+force (never a blanket true exemption). When its flag is off it returns nil, restoring the
+legacy behaviour. Thus a kit-owned broad command such as economy grant is also governed by
+the hook; the framework must not whitelist or name any of these prefixes. The permission grants broad
 console authority, including grants/data access, not a narrower moderation role. The callback
 uses cached role facts only, not a yielding group lookup. Games opt a custom command into the
 same gate with the fourth register argument. No module needs access to top-level ServerConfig.

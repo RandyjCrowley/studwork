@@ -1237,8 +1237,10 @@ Admin. A new `framework.console` permission defaults to owner/admin only. With A
 and its flag on, that permission grants broad framework console power; unresolved roles fail
 closed. With Admin absent or its flag off, the existing ServerConfig.admins rule applies.
 The trusted server command bar has no player caller and stays trusted. This is not a new
-remote, audit sink or rate-limit implementation. Existing moderation-specific commands retain
-their own fine-grained checks; modules can explicitly register an adminOnly console command.
+remote, audit sink or rate-limit implementation. The authorizer sees all registered commands, including kit-owned economy grant. Admin
+delegates its own, Moderation and Reports command prefixes with nil to preserve their
+existing fine-grained checks, not a blanket allow. Other modules can explicitly register an
+adminOnly console command to require the legacy root gate even without a policy.
 
 ### A module-owned command using the shared gate (v1.9.0 design)
 
