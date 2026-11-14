@@ -1242,6 +1242,14 @@ delegates its own, Moderation and Reports command prefixes with nil to preserve 
 existing fine-grained checks, not a blanket allow. Other modules can explicitly register an
 adminOnly console command to require the legacy root gate even without a policy.
 
+The owner/admin default is deliberately broad authority, not equivalent to an Admin action.
+The callback uses `Admin.can`, not `allow`: ordinary console commands do not thereby acquire
+`grant.max`, currency grant restrictions, action counters or Admin audit records. A broad
+console grant may bypass those controls unless its handler applies them. Do not describe
+framework.console as action-limit/audit parity, and never infer it from isStaff. Helpers,
+moderators and unresolved roles fail closed for broad commands; fine-grained prefix delegation
+stays in Admin, not in framework policy.
+
 ### A module-owned command using the shared gate (v1.9.0 design)
 
 ```lua

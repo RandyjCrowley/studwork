@@ -222,11 +222,16 @@ another game with `tools/new-project`). The templates come from `studwork/templa
   from the supplied repository URL, reject option-looking/control-character/empty refs and
   ambiguous names, and use argument-safe git calls. Missing refs fail before scaffolding.
   A development pin still fails the existing tagged-framework publishing guard: this flag
-  does not relax lint, publish or doctor. Creation's first hook must not be bypassed; an
-  explicit development-pin validation mode may suppress **only** the tag requirement for
+  does not relax lint, publish or doctor. Creation's first hook must not be bypassed; a
+  scoped development-pin validation mode suppresses **only** the tag requirement for
   that initial scratch commit (not regular project lint/hooks): an ephemeral
-  `STUDWORK_SCAFFOLD_REF=<resolved SHA>` must match a clean submodule HEAD, and the new project
-  must have neither HEAD nor any refs. A dirty submodule or existing project never qualifies.
+  `STUDWORK_SCAFFOLD_REF=<40-hex resolved SHA>` must equal both the clean actual submodule HEAD
+  **and the staged gitlink SHA** (mode 160000) at the intended framework path. Require exactly
+  that staged entry, with no conflict stages. The new project must independently have neither
+  HEAD nor any refs; the broader adoption/initial-like flag is insufficient. A dirty submodule,
+  mismatched staged pin or existing project never qualifies. Set the variable only on the
+  initial commit subprocess, run the real hook unchanged, and do not persist it or hooks config.
+  Later hook/lint/publish still refuses the untagged pin even if the same variable is supplied.
   Unsupported older revisions fail explicitly; no fallback bypass. The tool must report that
   limitation and the pinned SHA, and test it. Do not silently disable hooks in the project.
 - Both new-game's nested output and new-project's final output must recommend single-game

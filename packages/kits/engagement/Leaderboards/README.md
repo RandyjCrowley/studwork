@@ -20,3 +20,8 @@ Optional tieBreak="earliest" keeps server achievement time through saves/retries
 complete boundary ties; the default remains userId. UI format="centiseconds" reads hundredths.
 All-time max means better by order (smaller on asc), not always larger. See
 [module-api §25.2](../../../../docs/framework/module-api.md#252-leaderboards-and-complete-boundary-ties-added-in-190).
+
+The live achievement clock is seconds, not centiseconds; equal recorded times use userId and
+skew can reverse chronology. All-time writers enroll durable discovery membership before
+canonical/index writes; bounded kit-owned sweeps repair even hidden users after a crash or a
+late stale index completion, without new submit/login. Membership is not cleared on success.

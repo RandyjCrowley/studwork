@@ -1202,7 +1202,14 @@ these pages before relying on a limit.
   https://create.roblox.com/docs/reference/engine/classes/OrderedDataStore.
   Packing time into low digits would narrow or overflow existing values, so earliest is opt-in
   with separate durable metadata and a repairable numeric index. It is eventually consistent,
-  not an atomic two-store write. A page-local re-sort loses ties at the cutoff: drain the whole
+  not an atomic two-store write. A kit-owned durable radix directory enrolls each user before
+  canonical/index changes; bounded fair sweeps revisit even clean entries. Completion never
+  clears discovery membership: an old numeric call may land after a newer completion and
+  outlive its writer. Permanent all-time membership trades ongoing scan/storage costs for
+  discoverability without another submission or login; per-node/slice bounds are not a global
+  membership cap. The live achievement clock is seconds, not sub-second chronology, and skewed
+  unequal times remain unequal. Equal independently timed max/sum winners take minimum time;
+  a legacy untimed equal winner stays untimed. A page-local re-sort loses ties at the cutoff: drain the whole
   boundary or fail the refresh and keep a complete old cache. Sorted-map exclusive key/sortKey
   bounds support the same rule on sharded periodic boards:
   https://create.roblox.com/docs/reference/engine/classes/MemoryStoreSortedMap.
@@ -1215,17 +1222,25 @@ these pages before relying on a limit.
   inside them. shared.update's existing nil-delete meaning does not change.
 - **No-resend is not exactly-once delivery.** A local success set fixes one process, but another
   poller or a crash loses it. Unit reservations prevent sibling calls spending local completion
-  headroom; they cannot prevent platform failure. The proposed durable pre-send intent fences
+  headroom; they cannot prevent platform failure. Separate pre-acquired phase tickets stop
+  internal retries consuming successor headroom; held units are grandfathered across cap drops.
+  The nominal one-row path is 12 MemoryStore units, including a two-unit terminal due update.
+  Generation-matching terminal updates, not unconditional remove on reusable keys, make
+  completion/invalid-row cleanup safe against replacement. A 60-second marker expires only
+  its own version; no later physical-delete task exists. The durable pre-send intent fences
   every poller, and post-success work retries recording only. That trades a possible lost send
-  after a pre-POST crash/unknown timeout for no replay after a 2xx. The availability decision is
-  explicitly pending design approval. Roblox documents a per-experience daily recipient limit,
+  after a pre-POST crash/unknown timeout for no replay after a 2xx. This is the intentional
+  availability contract, not exactly-once delivery. Roblox documents a per-experience daily recipient limit,
   not a substitute for an application idempotency protocol:
   https://create.roblox.com/docs/cloud/guides/experience-notifications.
 - **Authorization is injected and fail-closed.** One module registers a synchronous policy;
   false denies, nil falls back, errors/yields deny. It replaces framework command allow-list
   checks rather than layering a veto after a role grant. Framework code holds only a callback.
   The consuming Admin kit's framework.console permission is broad owner/admin authority, not
-  "any staff". A nil server-console caller remains trusted; no new remote is introduced.
+  "any staff" or Admin action-limit/audit parity. Its can-check does not apply allow, grant.max,
+  currency limits, action counters or audit to ordinary console handlers. Helper/moderator and
+  unresolved roles fail closed; prefix-specific nil delegation stays in the consumer. A nil
+  server-console caller remains trusted; no new remote is introduced.
 - **Toast lifetimes belong to visibility.** Modal instances own independent lifecycle tokens;
   a named-screen list handles custom dialogs. Hold visibility and time, not merely new pushes,
   and clean up subscriptions/timers on unmount. Keep existing custom HUD element handoff.
@@ -1234,7 +1249,9 @@ these pages before relying on a limit.
   output. Resolve data.key by the existing evaluator. A deleted conventional client mapping
   is removable only when its path proves ownership. New-project's development --ref mode
   resolves a detached commit and never weakens normal tagged-framework publication checks;
-  any initial-commit exception is exact-SHA scoped, ephemeral, and only for a brand-new repo.
+  the initial-commit exception is exact-SHA scoped, ephemeral, and only for a repo with neither
+  HEAD nor refs. The staged framework gitlink must match clean actual submodule HEAD and the
+  resolved SHA. The real hook runs unchanged; later lint/publish rejects untagged pins.
 
 Reference text was checked in Roblox's public creator-docs sources for the linked pages.
 No live platform behaviour or performance result is claimed by this design commit.

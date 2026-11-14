@@ -271,4 +271,25 @@ for order**: smaller on asc, larger on desc. It is not unconditionally math.max.
 gain `"centiseconds"`: 4523 displays `0:45.23`, 6000 displays `1:00.00`, 360000 displays
 `60:00.00`. Keep stored values in centiseconds without packing time into low digits. Public
 rows and the client's state readers stay unchanged. Ties are ordered by recorded server time,
-then userId; clocks are not a globally synchronized event sequencer.
+then userId. The live clock is integer Unix seconds: different finishes in the same second
+use userId, not centisecond chronology. Unequal skewed clocks sort by their recorded values
+and can reverse real chronology; skew does not automatically trigger the userId fallback.
+Revisions provide deterministic recorded ordering, not a causal cross-server sequencer.
+
+Equal independently timed max achievements or absolute monotone sum totals take the earlier
+associated time regardless of arrival order; equal local no-ops never sample a new time.
+If either equal result is legacy untimed, keep it untimed until a real winning value change.
+Set chooses the entire pair by revision; a genuine return to an old value has a new time.
+These same rules apply to periodic and all-time storage.
+
+All-time repair is independently discoverable: before canonical/index writes, enroll the user
+in the kit's durable bounded-node radix directory (§25.2). Membership never expires or clears
+on completion; fair background/reader-driven sweeps revisit even clean users without another
+submit/login. This deliberately retains all-time membership and incurs ongoing shared reads
+and ordered index checks, rather than relying on an expiring dirty queue. Per-record and
+per-interval work are bounded, not total historical membership. Canonical-before-index crash
+and an old numeric write landing after newer completion both converge in healthy fair sweeps.
+Budget refusal retains progress/cache; no atomic cross-store snapshot or repair-time SLA is
+promised. First enrollment costs up to 16 shared updates; each repair slice caps all underlying
+attempts at 32 per refresh interval and existing budgets may stop it sooner. No generic
+framework scheduler or additional public enumeration API is introduced.

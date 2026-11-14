@@ -1674,9 +1674,11 @@ combined value; keep it in pending folds, the save and immutable retry jobs. Equ
 submits retain the first time. `set`/`sum` retain it on a no-op and stamp a changed resulting
 value (including returning to a previously held value). Source boards measure observation,
 not an unknowable gameplay event. A retry, dirty flush or name change never re-stamps it.
-Time is Unix seconds at the supplied clock's precision, not a global sequencing service:
-clock skew or same-clock ties fall back to userId. It is consistent ordering of recorded data,
-not a promise of real-world causality across unsynchronized servers.
+The live `ctx.now()` clock records integer Unix **seconds**; centisecond value formatting does
+not add sub-second achievement ordering. Equal recorded timestamps fall back to numeric userId,
+even for finishes at different instants within that second. Unequal skewed timestamps still
+sort by timestamp: skew is not detected and can reverse real chronology. This is deterministic
+ordering of recorded data, not a global sequencing service or a causality guarantee.
 
 Storage and compatibility:
 
@@ -1690,24 +1692,87 @@ Storage and compatibility:
   time. Snapshot jobs include period, value, time and revision; clear dirty only if all still
   match. `max` combines by board order, `sum` writes absolute monotone totals, `set` rejects an
   older revision. Never increment or regenerate time inside a retried callback.
+- For equal canonical `max` values, or equal absolute monotone `sum` totals, merge two
+  independently timed achievements using the earlier valid associated `at`, independent of
+  arrival order. An equal local no-op carries the already-known time (or nil), never a newly
+  sampled achievement. If **either** equal winner is legacy untimed, the result stays untimed:
+  a newly arriving equal timed job cannot manufacture history for the older unknown result.
+  Only a real winning value change replaces that unknown time. Keep a deterministic maximum
+  revision fence independently of choosing the minimum time; an older equal job may improve
+  time but may not lower that fence. For `set`, the greater revision wins the entire value/time
+  pair, including on equal values; same-revision retries must be identical, otherwise refuse.
+  A newer genuine change returning to an old value has its new time; a local equal `set` no-op
+  creates neither time nor revision. Apply these rules to periodic and all-time storage alike.
 - At most 100 all-time `earliest` boards may be configured (a boot error above that opt-in
   cap); other existing board configurations are unchanged. This bounds each user metadata record.
-- All-time OrderedDataStore values must remain plain integers. A module-owned durable shared
-  record `t/<userId>` with `boards[boardId] = {v, at?, revision}` is canonical (the short
-  key fits the module-prefixed 50-character limit even for a 24-character board id); write it atomically first,
-  then idempotently repair/write the numeric ordered index from the **returned winner**, not
-  the submitting job. Revisions order immutable jobs by `(observedAt, serverNonce, sequence)`;
-  sequence is monotone within a server, nonce distinguishes servers, and a resend uses the
-  same revision. A stale `set` job cannot replace a newer canonical revision. Metadata and
-  index are not one transaction: readers reject a mismatched row and retain the last complete
-  cache while repair retries. Missing legacy metadata is allowed as an untimed row; a failed
-  metadata read is not "missing". Existing legacy numeric entries are seeded atomically on
-  first write, preserving the better old `max`/`sum` value without fabricating its time.
-- An in-flight stale numeric write can still finish after a newer one: retain repair work and
-  re-read canonical metadata after an index write; reader-detected mismatches also enqueue
-  repair. Do not publish a value/time pair from different revisions. The board is eventually
-  consistent, not a cross-store atomic snapshot. A crashing writer can delay repair until a
-  refresh or subsequent write; the save retains the existing durability window.
+- All-time OrderedDataStore values remain plain integers. The module-owned durable shared
+  record `t/<userId>` with `boards[boardId] = {v, at?, revision}` is canonical; short keys fit
+  the module-prefixed 50-character limit even for a 24-character board id. Before **any**
+  canonical mutation or numeric write, durably enroll the user in the permanent discovery
+  directory below. Then atomically merge canonical value/time, and repair the numeric index
+  from the **returned winner**, never from the submitting job. Revisions compare immutable
+  `(observedAt, serverNonce, sequence)` tuples; sequence is monotone within a server, nonce
+  distinguishes servers, and retries reuse the tuple. This is deterministic recorded ordering,
+  not proof of causally latest cross-server `set` under skew. Seed missing metadata from a
+  known legacy ordered value on first mutation, preserving the better legacy `max`/`sum`
+  value without fabricating time. Failed reads are not missing data.
+- **Durable discovery, not a transient dirty list.** The kit owns an append-only decimal
+  radix directory in `ctx.data.shared`: root `r`, nodes `r/<prefix>`, each containing at most
+  ten digit edges. Encode each valid positive safe-integer userId as a zero-padded 16-digit
+  decimal string; prefixes have length 0..15, and a final edge identifies that user. Install
+  all 16 ancestor edges root-to-leaf with idempotent atomic updates **before** `t/<userId>`
+  can change. An acknowledged prior enrollment may be cached by that process. Uncertain
+  enrollment retries the same edges; no acknowledgement means no canonical/index write.
+  Partial enrollment after a crash is harmless and may lead to a missing canonical record.
+  No listing API, MessagingService delivery or player login is required to find these keys.
+  Never expire, remove or clear a directory edge as acknowledgement: all-time membership is
+  durable like the all-time row. There is no global member-count truncation or expiring queue
+  that silently loses repair ownership. Storage grows with distinct enrolled users (at most
+  16 bounded nodes per user); do not describe it as globally constant storage.
+- **Worker and race rules.** Only with configured all-time `earliest` boards, each enabled
+  server starts a kit-owned fair, resumable traversal
+  from the known root, also advanced by reader refreshes even on an empty server. Keep a
+  local DFS cursor and current user/board position; a new server starts at the root and can
+  discover every enrollment. Each repair slice attempts at most 32 underlying store attempts
+  per `refreshSeconds` interval, including failed attempts/retries; stop earlier at existing
+  shared/ordered budget refusal, retain the cursor, and back off. Account for an operation's
+  existing bounded internal retries before starting it; never start one that could exceed
+  the slice (conservatively debit its maximum attempts if exact attempt counts are hidden).
+  A missing child after partial enrollment is skipped for this pass; malformed directory
+  data is a diagnosed failure, never overwritten as empty or acknowledged as complete.
+  One full pass revisits **every** enrolled user, including apparently clean ones.
+  Read `t/<userId>` fresh, read its configured indexes, repair mismatches, and re-read canonical
+  after each index write. If value/time/revision changed, keep that board pending and retry
+  from the new winner. A mismatch found by top readers prioritizes repair but is not the only
+  discovery path. An unreadable directory/canonical record retains the cursor/cache, not an
+  empty success. Missing canonical data after partial enrollment is skipped for this pass,
+  not deregistered. Traversal repeats; a finite quiescent directory with healthy budgets and
+  a worker completing fair passes converges without any new submit/login. There is no fixed
+  repair-latency SLA during throttling, churn or continuing writes.
+- Dirty generations and process-local in-flight tokens are optimizations only. Enqueue before
+  mutation by enrollment, snapshot each repair job's generation/value/time/revision, and clear
+  local dirty only on an exact match after revalidation. Never clear durable membership when
+  local work finishes or its lease expires. An older numeric call may land **after** a newer
+  writer has verified and cleared its own job, then its process may die: the next full sweep
+  still reads that user and repairs from current canonical state. No finite in-flight expiry
+  is taken as proof that a delayed platform call cannot land; no generation fence in a
+  numeric-only index is falsely advertised. Successful revalidation does not make the two
+  stores atomic. Readers reject mismatched pairs and retain their complete old cache; hidden
+  rows are eventually repaired by discovery, not by examining only numeric top candidates.
+- **Repair costs.** First enrollment needs at most 16 shared update calls before the canonical
+  update; later jobs in that process may reuse acknowledged enrollment. With existing retry
+  bounds this is up to 64 backend attempts for enrollment, plus the canonical call. Each shared
+  call permits four backend attempts; each ordered get/write permits three. These count against
+  slice headroom when the worker retries enrollment/repair, and against ordinary store budgets
+  on the submit path; partial work defers rather than silently skipping enrollment. Directory traversal
+  costs one fresh shared read per visited node; inspecting one user costs one shared read,
+  up to one ordered get per configured earliest all-time board (maximum 100), and, per
+  mismatched index, one ordered write plus one fresh shared revalidation read. All attempts
+  and bounded retries consume existing standard DataStore/ordered budgets, not MemoryStore
+  reservations and not a new exemption from player-save headroom. The 32-attempt slice spans
+  users/boards across intervals; never try 100 boards atomically or hide retries in the budget.
+  The directory has no TTL; no active/uncertain repair is dropped to bound work. Periodic
+  records keep their existing period TTL, not this all-time discovery lifecycle.
 
 Fetching only N rows and sorting them is **not sufficient**: a better tie may be on the next
 page, including at a shard boundary. On `earliest` boards, all-time `topWithTies` drains pages
@@ -1848,7 +1913,12 @@ and Reports prefixes it returns nil, leaving their existing fine-grained handler
 force (never a blanket true exemption). When its flag is off it returns nil, restoring the
 legacy behaviour. Thus a kit-owned broad command such as economy grant is also governed by
 the hook; the framework must not whitelist or name any of these prefixes. The permission grants broad
-console authority, including grants/data access, not a narrower moderation role. The callback
+console authority, including grants/data access, not a narrower moderation role. Owner/admin
+is the deliberate default role requirement, **not** parity with Admin's normal action surface:
+`Admin.can` here does not invoke `allow`, `grant.max`, currency-specific grant limits, action
+counters or Admin action audit. A broad console grant can bypass those protections unless the
+command itself applies them; do not advertise this permission as an action-limit/audit gate.
+Helper/moderator and unresolved roles fail closed for broad commands. The callback
 uses cached role facts only, not a yielding group lookup. Games opt a custom command into the
 same gate with the fourth register argument. No module needs access to top-level ServerConfig.
 
@@ -1868,20 +1938,39 @@ headroom (`memoryUnits` of §23.5). Failure returns `(nil,"budget")`. The ticket
 facade has exactly §23.4's methods, prefix, validation, retry and memory-byte limits. Calls use
 the ticket's held units; other calls cannot spend them. get/set/remove cost 1 per attempt,
 update costs 2 per attempt, range holds `count+1` before attempting (refund unused row units
-on a successful shorter response). A retry debits again and refuses rather than stealing
-units held for subsequent calls. Memory-byte limits and platform throttles still apply.
+on a successful shorter response). A retry debits its **own ticket** again. A ticket does not
+know about future phases: callers must reserve separate tickets before polling to protect
+successor headroom. Internal retries cannot borrow from another ticket or fall back to the
+unreserved pool on ticket exhaustion. Memory-byte limits and platform throttles still apply.
 
 Tickets are opaque, bound to the creating module/runtime, and cannot be supplied to another
 module or used after release. Release is idempotent and returns only unused units; it does not
 refund spent attempts. Held units remain held across the rolling-minute boundary and a player
-count drop; spent units age out normally. No automatic expiry while a caller yields. Release
-in a finally path; shutdown drops runtime-local tickets. This is not permission to bypass
-budgets. Existing sortedMap calls without a ticket retain their behaviour.
+count drop; spent units age out normally. Already reserved units are **grandfathered** when a
+lower player count makes held+spent exceed the new cap: spending that ticket converts held to
+spent without re-admitting against the new cap. New reservations and unreserved calls refuse
+until headroom recovers. No automatic expiry while a caller yields. Release in a finally path;
+shutdown drops runtime-local tickets. This is not permission to bypass budgets. Existing
+sortedMap calls without a ticket retain their behaviour.
 
-Notifications reserves enough units **before polling** for its bounded range plus claim,
-recipient reserve and accepted-send recording/cleanup. It shrinks a poll to one candidate on
-an empty server; if even that does not fit, no range or claim is attempted. Nominal one-row
-success costs 11 units: range 2 + claim update 2 + ledger get/update 3 + record get/update 3 +
-due remove 1. Retries/expiry-conflict loops need additional units and may defer work; the ticket
-is not a promise that Roblox will accept a write. Durable no-resend intent and retry-only
-acknowledgement work are specified on the [Notifications page](kits/notifications.md).
+Notifications pre-acquires **separate phase tickets, all before the first range**: one range
+ticket (`count+1`), and for each admitted candidate, claim 2, recipient ledger read 1/update 2,
+accepted-send ledger read 1/update 2, terminal due update 2. If any reservation fails, release
+all acquired tickets and attempt no range/claim. For a one-row poll the nominal cost is
+**12 units = 2 + 2 + 1 + 2 + 1 + 2 + 2** (range, claim, recipient read/update, record read/update,
+terminal update). Each listed operation uses its own ticket; never combine successor tickets
+into a retry pool. A shorter successful range can release unused candidate tickets, but a
+failed range refunds no spent attempt. If an earlier phase exhausts its ticket, release all
+unused successor tickets and defer; it must not POST after a failed claim/reserve. Missing
+phase headroom skips polling even if there are range units alone. Empty servers reduce to
+one candidate; the default base of 20 fits this nominal 12-unit path, not every retry.
+
+Before POST the record-read, record-update and terminal-update tickets remain untouched
+(five units), in addition to the durable recipient intent prerequisite. Post-2xx failure queues
+record-only retries with newly acquired **separate** tickets on later polls; never retry HTTP
+for lack of acknowledgement units. Definitive retryable HTTP classification needs its own
+durable state before any next attempt. Shared intent operations consume standard DataStore
+budgets separately; tickets are neither platform-write guarantees nor durable delivery state.
+Due retirement is a generation-matching **update**, never unconditional remove on the reusable
+key; the terminal-marker protocol, expiry and cleanup races are on the
+[Notifications page](kits/notifications.md).

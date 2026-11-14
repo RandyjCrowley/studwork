@@ -473,17 +473,45 @@ it while that process still knows it has not posted.
 
 On 2xx, immediately mark the token accepted in process memory, queue **record-only** work,
 and fire Sent once. Retry the idempotent durable `state="sent"` transition, ledger commit and
-generation-checked due cleanup on later polls with fresh reservations. Never release the
-recipient's conservative limit reservation until recording resolves. These retries must not
-invoke request again, even if both post-send stores remain unavailable past leaseSeconds.
+generation-checked due retirement on later polls with fresh phase reservations. Never release
+the recipient's conservative limit reservation until recording resolves. These retries must
+not invoke request again, even if both post-send stores remain unavailable past leaseSeconds.
 A different server seeing `sending` also suppresses the generation. Record commits count a
-generation once using the original acceptedAt, not each retry's wall clock. Compare generation
-on cleanup: completion of an old request cannot remove a replacement schedule (the old O10
-race must not be made worse). Retain intents until their due entries cannot legally send:
-`now > staleAt`, plus successful generation-specific removal; expired entries are checked for
-staleness **before** consulting or creating intents. Limit facts retain the longest daily/gap/
-template cooldown horizon. Cap per-recipient intents to `schedule.maxPerPlayer` plus one
-immediate attempt; over cap refuse with store_busy, never evict an uncertain live intent.
+generation once using the original acceptedAt, not each retry's wall clock.
+
+**Atomic logical retirement:** the due key is reusable; never call unconditional `remove(K)`
+for completion, cancellation, stale rows, malformed rows or unknown templates. A preliminary
+generation check followed by remove is not atomic. Use the existing sorted-map **update**:
+if current is absent, terminal, or not the exact observed generation, return nil to cancel the
+write (nil does **not** delete). Only a matching active g1 becomes
+`{terminal=true, generation=g1, retiredAt=<immutable time>}`, with a 60-second TTL and finite
+sort key `retiredAt + 60`. No callback performs HTTP or resamples time. Pollers skip terminal
+rows without claiming, sending, renewing or physically removing them; expiry reclaims bytes.
+Replacement scheduling atomically writes fresh g2 over g1/the marker with its normal due TTL
+and sort key. If replacement wins first, g1's update cancels; if retirement wins first, g2
+overwrites the marker. A delayed/ambiguous g1 update retried after g2 cancels too. TTL/sort-key
+changes apply only when the matching transform actually writes; a canceled old transform
+cannot shorten g2's lifetime. Expiry of the overwritten marker is not a separate delete job.
+A delayed cleanup seeing an absent key cancels, never recreates a terminal row. Markers keep
+the same logical key, are byte-accounted, live at most 60 seconds after a successful retirement
+write, and do not create an auxiliary unbounded tombstone namespace.
+
+All claim/move/cancel/finish transforms compare generation and active state. For legacy rows,
+claim atomically assigns a generation only if the complete observed legacy value still matches.
+Malformed/no-generation or unknown-template cleanup compares the complete immutable observed
+value structurally inside the update (not a lossy hash or a prior read) before replacing it
+with a terminal marker carrying a cleanup token. A changed valid generation always cancels
+that cleanup. Apply the same rule to stale entries. Do not use an invalid-value shortcut that
+removes a key without comparing the current row. Terminal rows have no send authority even
+if read by an older in-flight poll task; that task must still win an active-generation claim.
+
+Retain intents until `now > staleAt` **and** retirement/replacement/absence of that generation
+has been confirmed; logical retirement suffices, physical deletion is not required. A failed
+read/update is not confirmation. Expired due entries are checked for staleness **before**
+consulting or creating intents, including delayed retry jobs, so pruning an expired fence
+cannot reauthorize it. Limit facts retain the longest daily/gap/template cooldown horizon.
+Cap per-recipient intents to `schedule.maxPerPlayer` plus one immediate attempt; over cap
+refuse with store_busy, never evict an uncertain live intent.
 
 A definitive non-429 4xx terminates without retry; a received 429 or 5xx may transition this
 same generation to retryable only after that response is durably recorded (the existing
@@ -502,16 +530,31 @@ of an uncertain intent; a lease expiry is not proof of non-delivery. This is at-
 attempt behaviour in that crash window, **not exactly-once delivery**. A 5xx retry can still
 repeat an externally accepted operation that returned no 2xx; no end-to-end provider
 idempotency is assumed. This intentionally replaces the old claim that every crash window
-is at-least-once. The availability trade-off needs design approval before implementation.
+is at-least-once. This intentional availability contract prefers a missed notification over a
+duplicate in the crash/uncertain-transport window; this is the chosen design.
+Implementation and runtime verification remain pending.
 
-Reserve local units before a poll and reduce its batch to fit the zero-player base budget.
-The one-row nominal path is 11 MemoryStore units (§25.7); shared reads/writes additionally
-consume standard DataStore budget and may fail independently. Skip before range/claim if
-headroom cannot cover claim/reserve/record. Retry-only acknowledgement work has priority over
-new sends. Reserved units do not guarantee retry success or bypass memory-byte limits.
+Pre-acquire separate operation tickets before **any** range/claim: range 2 for one row, claim
+update 2, recipient ledger get 1/update 2, record get 1/update 2, terminal due update 2. The
+one-row nominal path is **12 MemoryStore units = 2 + 2 + 1 + 2 + 1 + 2 + 2** (§25.7), leaving
+five protected record/retirement units before POST. Do not pool phase tickets: internal retries
+must exhaust only their own ticket, never successor headroom. On incomplete preflight release
+all tickets and skip the poll; after a phase failure release unused tickets and defer. A shorter
+successful range refunds only unused row units; failed attempts remain charged. Newly acquired
+record-only retries have priority over new sends. Previously held units remain spendable after
+a cap drop; new reservations refuse when headroom is exhausted. Shared reads/writes consume
+standard DataStore budget independently. Neither phase tickets nor durable intents guarantee
+platform acceptance or bypass memory-byte limits; the default empty-server base 20 fits the
+nominal 12-unit path, not the full retry worst case.
 
 **Regression evidence required:** one player schedules for +600 s and leaves; process due on
 an empty server; advance another 900 s in 1 s frames; exactly one fake request. Repeat with
 post-2xx ledger and due writes failing beyond a lease, with a second poller, with the first
 server stopped after POST, a replacement generation, shared transform conflicts, and a
 pre-POST crash (zero requests, documented loss). No real requests or secrets are used.
+
+Pause g1 completion, install g2, then resume/retry g1 retirement: g2 survives and sends once.
+Repeat with an ambiguously successful cleanup and with marker expiry after g2 overwrites it.
+Stale, malformed and unknown-template cleanup must likewise preserve a concurrently installed
+valid generation. Test failed phase attempts, partial reservation preflight, rolling-minute
+aging and held units across a cap drop, not only the nominal 12-unit success path.
