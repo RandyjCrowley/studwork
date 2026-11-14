@@ -37,3 +37,27 @@ canonical/index mutation. Enabled empty servers also sweep clean members, resumi
 board and operation cursors across slices of at most 32 underlying attempts, including retries.
 The directory grows with historical membership and healthy complete passes do ongoing reads;
 there is no constant-time repair or fixed outage/churn convergence SLA.
+
+### Numeric-only producer coexistence
+
+A newly created all-time canonical board records `numeric[boardId] = "<mode>/<order>"`
+for `max` and `sum`, atomically with its first pair. Both submit and background repair then
+publish with an atomic numeric merge: max keeps the better value by order; sum keeps the
+larger submitted cumulative total (it does not add totals). An acknowledged strictly better
+numeric winner is folded into the current canonical pair as `{ v = winner }`, without inventing
+a timestamp or revision. Equal numeric acknowledgements leave existing metadata unchanged;
+a concurrent better canonical pair retains its whole achievement metadata. Permanent membership
+recovers a crash between numeric acknowledgement and canonical fold, and a legacy write after
+that fold, without another submit or login.
+
+The marker is provenance, not permission for every index to override metadata. It is installed
+only while the canonical board is absent, never retrofitted to an existing canonical pair. Rows
+without a matching marker retain canonical authority over stale unversioned index values, as do
+`set` boards and boards whose mode/order differs from the marker. Set continues to choose the
+whole pair by revision; an unversioned numeric value cannot supply a revision. Numeric-only
+writers must therefore be drained before enabling earliest **set**, or before adopting an
+already-canonical unmarked board. There is no way to distinguish an old set completion from a
+stale set index using its numeric value alone. The mixed-producer guarantee applies to fresh
+canonical max/sum boards under a stable rule, including upgrading the numeric-only release;
+it does not promise an atomic snapshot across the two stores or sum independent producers'
+totals. Older canonical writers that do not preserve the marker must not run concurrently.

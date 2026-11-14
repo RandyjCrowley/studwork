@@ -4,7 +4,7 @@ local Harness = require("packages/framework/test/harness.luau")
 local Shared = require("packages/framework/server/SharedStore.luau")
 local Repair = require("packages/kits/engagement/Leaderboards/server/Repair.luau")
 local LB = require(RS.Modules.Leaderboards.module)
-local function setup(n)
+local function setup(n, mode)
 	local c
 	local h = Harness.new({
 		modules = { LB },
@@ -19,7 +19,7 @@ local function setup(n)
 	for i = 1, n do
 		local id = "b" .. i
 		table.insert(ids, id)
-		boards[id] = { id = id, mode = "max", order = "desc", minValue = 1 }
+		boards[id] = { id = id, mode = mode or "max", order = "desc", minValue = 1 }
 		stores[id] = c.data.ordered(id)
 	end
 	local function context(custom)
@@ -276,20 +276,20 @@ describe("earliest permanent discovery repair", function()
 	it("canonical-before-index crash is repaired by a fresh empty reader without submit/login", function()
 		local w = setup(1)
 		local raw = w.h:orderedStore("Leaderboards", "b1")
-		local set = raw.set
-		raw.set = function(...)
-			raw.failNext(3) -- fail the index write, not the new prerequisite seed read
-			return set(...)
+		local update = raw.update
+		raw.update = function(...)
+			raw.failNext(3) -- fail the atomic index write, not the prerequisite seed read
+			return update(...)
 		end
 		expect(w.worker().write(w.job(77, 99, 1))).toBe(false)
-		raw.set = set
+		raw.update = update
 		expect(w.backend.values["Leaderboards/t/77"].boards.b1.v).toBe(99)
 		local reader = w.worker()
 		sweep(w, reader, 8)
 		expect(select(2, w.stores.b1.get("77"))).toBe(99)
 	end)
-	it("old numeric write after newer completion remains discoverable forever", function()
-		local w = setup(1)
+	it("old set index write after newer completion remains discoverable forever", function()
+		local w = setup(1, "set")
 		local raw = w.h:orderedStore("Leaderboards", "b1")
 		local set, pause = raw.set, true
 		raw.set = function(...)
@@ -359,7 +359,7 @@ describe("earliest permanent discovery repair", function()
 		local beforeWrites = 0
 		for i = 1, 100 do
 			for _, call in w.h:orderedStore("Leaderboards", "b" .. i).calls do
-				if call.op == "set" then
+				if call.op == "update" then
 					beforeWrites += 1
 				end
 			end
@@ -368,7 +368,7 @@ describe("earliest permanent discovery repair", function()
 		local writes, nodes, maxKey = 0, 0, 0
 		for i = 1, 100 do
 			for _, call in w.h:orderedStore("Leaderboards", "b" .. i).calls do
-				if call.op == "set" then
+				if call.op == "update" then
 					writes += 1
 				end
 			end
