@@ -54,3 +54,10 @@ transition and sanitizer-parity regressions; the original replication specs rema
 The release performance gate still requires complete before/after `tools/bench` variant tables,
 KITS-QUESTS at most 1.13 ms/tick and no KITS-ALL regression against its measured control.
 Functional identity tests are not a timing-gate pass.
+
+Committed Data changes also carry a frozen set of changed section keys internally. Replication
+accumulates these hints with per-module extra changes until the same scheduled flush, visiting
+only affected modules. Framework-only changes do not inspect module sections. Missing hints,
+explicit `markDirty`, resubscription, loaded-state transitions and replacement roots still force
+a full cache check; shared extras published before the first player remain part of initial state.
+`ReplicationHints.spec.luau` pins both the skipped work and these correctness fallbacks.

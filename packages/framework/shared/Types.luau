@@ -975,6 +975,20 @@ export type ActionsAPI = {
 	funnel: (step: string) -> (), -- only AnalyticsConfig.clientSteps are accepted
 }
 
+-- v1.9.0: HUD configuration, not Hud.mount options. Every field is optional.
+export type HudToastsConfig = {
+	position: UDim2?,
+	anchorPoint: Vector2?,
+	width: UDim?,
+	maxWidth: number?,
+	maxVisible: number?,
+	maxPending: number?,
+	duration: number?,
+	holdWhileModal: boolean?,
+	holdWhileOpen: { string }?,
+}
+export type LeaderboardValueFormat = "number" | "time" | "centiseconds"
+
 export type HudOptions = {
 	nextGoal: (() -> string?)?, -- text for the "next goal" slot; re-evaluated when state changes
 	showRate: boolean?,
