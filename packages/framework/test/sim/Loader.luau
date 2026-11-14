@@ -15,6 +15,7 @@
 local luneRequire = (getmetatable(getfenv(1)) :: any).__index.require
 local fs = luneRequire("@lune/fs")
 local luau = luneRequire("@lune/luau")
+local Roblox = luneRequire("@lune/roblox")
 
 local Loader = {}
 
@@ -268,6 +269,10 @@ function Loader.newRequire(globals: { [string]: any })
 		assert(not loading[file], "sim: cyclic require of " .. file)
 		loading[file] = true
 		local env = table.clone(globals)
+		-- Project these into EVERY required module, not just the calling spec.
+		env.UDim2 = Roblox.UDim2
+		env.UDim = Roblox.UDim
+		env.Vector2 = Roblox.Vector2
 		env.script = target
 		env.require = requireFn
 		local chunk = luau.load(sources[file], { debugName = file, environment = env })

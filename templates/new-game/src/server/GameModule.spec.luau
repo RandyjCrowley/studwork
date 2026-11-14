@@ -35,6 +35,7 @@ local function boot(overrides: { [string]: any }?): any
 		modules = modules,
 		config = Config.config, -- the game's own balance numbers
 		items = Config.items,
+		itemRenames = Config.itemRenames,
 		products = Config.products,
 		events = Config.events,
 		compliance = Config.compliance,

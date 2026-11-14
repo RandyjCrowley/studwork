@@ -11,6 +11,13 @@ local function parse(args)
 end
 
 describe("NewProject.parseArgs", function()
+	it("accepts an explicit offline type-definition seed without changing its path", function()
+		local opts = parse({ "proj", "--no-install", "--type-defs", "../cache/roblox.d.luau" })
+		expect(opts.typeDefs).toBe("../cache/roblox.d.luau")
+		expect(NewProject.HELP).toContain("--type-defs")
+		local invalid = parse({ "proj", "--type-defs", "a", "--type-defs", "b" })
+		expect(invalid).toBeNil()
+	end)
 	it(
 		"accepts one literal ref, rejecting mixed pins, duplicates, controls and revision expressions",
 		function()

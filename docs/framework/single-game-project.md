@@ -30,7 +30,8 @@ tools/dev
 | `--modules A,B,…` | every kit module (all fifteen, including the v1.7.0 ones) | kit modules to enable; missing dependencies are added and reported (`tools/new-game --modules`) |
 | `--url <studwork-url>` | `https://github.com/RandyjCrowley/studwork.git` | where the submodule is cloned from; a local path works too (git's `protocol.file.allow=always` is passed for it) |
 | `--tag vX.Y.Z` | `v<StudWork.VERSION>` of the checkout running the tool | the release tag the submodule is pinned at; refused if the tag doesn't exist there or predates v1.5.0 |
-| `--no-install` | install | skip `rokit install` / `wally install`; copy the running checkout's `deps/Packages` and `deps/ServerPackages` into `studwork/deps/` instead (tests, offline) |
+| `--no-install` | install | skip `rokit install` / `wally install`; copy the running checkout's `deps/Packages` and `deps/ServerPackages` into `studwork/deps/` and available `.cache/globalTypes-*.d.luau` into both the project's and `studwork/` checkout's `.cache/` (tests, offline) |
+| `--type-defs <file>` | cached source definitions when present | v1.9.0: explicit local Roblox definition seed for the **target's pinned luau-lsp version**; copied into both caches under its expected filename, no download; relative to the invoking directory |
 | `--author-name`, `--author-email` | see below | the new repo's repo-local git identity |
 
 `tools/new-project --help` (or `-h`) prints this list and exits 0.
@@ -59,6 +60,29 @@ Steps:
 No project file gets an absolute path, with one exception: `.gitmodules` holds the submodule URL (the
 public URL by default). A local `--url` (tests, fixtures) is stored as an absolute path, since git needs
 one; before sharing such a project, run `git submodule set-url studwork <public-url>`.
+
+### Fully offline scaffolding
+
+`--no-install` cannot create metadata absent from a fresh clone: ignored `.cache/` files are not
+cloned by Git, even when Wally packages were copied separately. It now reports whether the pinned
+type definitions were available. Use an already provisioned source checkout, or supply the exact
+Roblox definitions for the target's luau-lsp pin with `--type-defs`:
+
+```sh
+tools/new-project ../demo --modules Items,Inventory,Admin --no-install \
+  --type-defs ../cached-checkout/.cache/globalTypes-1.70.1.d.luau
+cd ../demo
+tools/typecheck --offline
+```
+
+For a local fixture add `--url <local-studwork-checkout> --tag <existing-release-tag>`, or the
+explicit development `--ref` described below. No install/download occurs in this path. The seed
+must be the real definitions for the target's pin, not an empty stub or another version; the
+filename of an explicit seed need not match. Missing/empty explicit files refuse before creating
+the project. Cached copies retain their versioned filenames. Definitions are git-ignored in both
+locations; the project uses its root cache, and `studwork/tools/new-project` can reuse the checkout
+cache for another offline scaffold. Normal `tools/typecheck` may download when no cache exists;
+`--offline` never does and fails clearly instead.
 
 ## Layout
 

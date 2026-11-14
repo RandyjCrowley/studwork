@@ -99,6 +99,11 @@ mkdir -p "$WORK/games"
 }
 cp -R "$CORE_ROOT/deps/Packages" "$CORE_ROOT/deps/ServerPackages" "$WORK/games/roblox-core/deps/"
 G="$WORK/games"
+mkdir -p "$G/.cache"
+for f in "$CORE_ROOT"/.cache/globalTypes-*.d.luau; do
+	[ -s "$f" ] || continue
+	cp "$f" "$G/.cache/"
+done
 
 step install-hooks tools/install --hooks-only
 step new-game tools/new-game demo --modules Items,Rarity,Inventory,Economy --no-design-doc
@@ -116,7 +121,7 @@ check "make-module: mapped in the game's project" \
 	grep -q '"modules/missions/module.luau"' "$G/games/demo/default.project.json"
 step sync-projects-check tools/sync-projects --check
 step lint tools/lint
-step typecheck tools/typecheck demo
+step typecheck tools/typecheck demo --offline
 step test tools/test
 step build tools/build demo
 check "build: build/demo.rbxl" test -s "$G/build/demo.rbxl"

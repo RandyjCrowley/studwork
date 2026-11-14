@@ -20,6 +20,7 @@ local luau = require("@lune/luau")
 local serde = require("@lune/serde")
 local process = require("@lune/process")
 local task = require("@lune/task")
+local Roblox = require("@lune/roblox")
 local PathUtil = require("./pathutil")
 
 local Harness = {}
@@ -570,7 +571,10 @@ local baseGlobals = {
 	newproxy = newproxy,
 	Color3 = Stubs.Color3,
 	Vector3 = Stubs.Vector3,
-	UDim2 = Stubs.UDim2,
+	-- Config values must pass production typeof validation. Explicit Stubs stay table-shaped.
+	UDim2 = Roblox.UDim2,
+	UDim = Roblox.UDim,
+	Vector2 = Roblox.Vector2,
 }
 
 local requireNode

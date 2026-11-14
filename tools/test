@@ -26,6 +26,8 @@ if [ $# -eq 0 ] && ! is_games_repo; then
 	lune_tool testkit/run
 	echo "== tools/test-tools-layout"
 	python3 "$CORE_ROOT/tools/test-tools-layout.py"
+	echo "== tools/test-dogfood"
+	python3 "$CORE_ROOT/tools/test-dogfood.py"
 	echo "== tools/test-project-ref"
 	python3 "$CORE_ROOT/tools/test-project-ref.py"
 	echo "== tools/test-games-repo"

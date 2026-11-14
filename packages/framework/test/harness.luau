@@ -13,7 +13,8 @@
 	h:saved(p)                                           -- the stored save (deep copy)
 	h:fire(p, "StateInit")                               -- a framework Blink client event
 	h:fireCustom(event, p, ...)                          -- a module's own fake Blink event
-	h:console("module", "command", ...) -> string        -- one console line (docs/framework/testing.md)
+	h:console("module", "command", ...) -> string        -- trusted nil caller (docs/framework/testing.md)
+	h:consoleAs(player, line) -> (boolean, any)           -- active player through real console policy
 	h:sent("Module"?, "Event"?)                          -- (v1.7.0) what modules sent to clients on their
 	                                                     -- fake net events (built from net.blink by
 	                                                     -- StudWork.test.harness)
@@ -470,6 +471,15 @@ end
 
 function Harness.console(self: any, ...: any): string
 	return self.fake.consoleRun(...)
+end
+
+-- A PLAYER caller, unlike console()'s trusted nil server caller. Dispatch through the real
+-- console policy; never substitute nil for a bad/foreign/departed player.
+function Harness.consoleAs(self: any, player: any, line: string): (boolean, any)
+	if player == nil or self.inGame[player] ~= true then
+		return false, "no_permission"
+	end
+	return self.runtime.runConsole(player, line)
 end
 
 -- Runs every platform.delay timer that is due at the current fake clock.

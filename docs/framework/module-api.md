@@ -1984,3 +1984,36 @@ budgets separately; tickets are neither platform-write guarantees nor durable de
 Due retirement is a generation-matching **update**, never unconditional remove on the reusable
 key; the terminal-marker protocol, expiry and cleanup races are on the
 [Notifications page](kits/notifications.md).
+
+### 25.8 Public Lune player-console tests (added in 1.9.0)
+
+```lua
+local h = StudWork.test.harness({
+    modules = { Items, Inventory, Admin, MyModule },
+    items = Config.items,
+    itemRenames = Config.itemRenames, -- optional GameConfig pass-through
+    serverConfig = ServerConfig,
+})
+local p = h:addPlayer({ userId = 1 })
+local ok, result = h:consoleAs(p, "mymodule inspect")
+```
+
+`h:consoleAs(player, line: string) -> (boolean, any)` is a **test-only** helper, not a client
+transport. It runs the real runtime console dispatcher with an active player from that harness,
+including the installed authorizer and handler's own checks. Nil, user ids, forged/foreign players
+and removed players return `(false,"no_permission")`; they never become the trusted nil caller.
+Default harness players have `type` userdata, `typeof` Instance and `IsA("Player")` true. The
+explicit `instancePlayers=false` compatibility option still permits that harness's own active
+plain players. No extra policy is installed by this helper. With Admin enabled, use its existing
+owner/admin/helper roles; installing a second authorizer is still a boot error (§25.6).
+
+The first result means dispatch/pcall success: a handler returning false yields `(true,false)`;
+a policy denial yields `(false,"no_permission")`. `h:console(...)` stays the trusted nil-player
+server console and returns reply text. It is not an authorization test.
+
+The [public testing recipes](testing.md#reproduce-an-old-item-id-save-v190) provide a complete
+sectioned old inventory seed and runnable Admin allow/deny/unresolved-role specs using only
+`StudWork.test`. The scaffold forwards `Config.itemRenames` into its harness boot helper; older
+copied helpers must add that optional field explicitly. Both Lune loaders expose real UDim2,
+Vector2 and UDim constructors in required Config modules, so §25.4's toast configuration needs
+no conditional test-only representation or weakened datatype validation.

@@ -160,4 +160,7 @@ end)
   ids on load after migrations and before sanitize. It keeps identity, acquisition time,
   mutation, metadata and paid-source tags; copies do not merge. Keep direct mappings for all
   historical sources, and migrate your own section separately. Mail normalizes queued gifts
-  too. Validation, ordering and paid-gift safety: [module-api §25.1](../module-api.md#251-item-id-renames-and-the-load-transform-added-in-190).
+  too. A runnable sectioned old-save seed (including uid/time/meta/mutation and paid-source
+  preservation) is in [Testing: old item-id save](../testing.md#reproduce-an-old-item-id-save-v190).
+  Pass `itemRenames = Config.itemRenames` to independently created harnesses.
+  Validation, ordering and paid-gift safety: [module-api §25.1](../module-api.md#251-item-id-renames-and-the-load-transform-added-in-190).

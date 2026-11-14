@@ -26,7 +26,7 @@ local NewProject = {}
 
 NewProject.DEFAULT_URL = "https://github.com/RandyjCrowley/studwork.git"
 NewProject.USAGE = "usage: tools/new-project <path> [--name <gameId>] [--modules A,B,C] [--url <studwork-url>]"
-	.. " [--tag vX.Y.Z | --ref <branch|commit>] [--no-install] [--author-name <name>] [--author-email <email>]"
+	.. " [--tag vX.Y.Z | --ref <branch|commit>] [--no-install] [--type-defs <file>] [--author-name <name>] [--author-email <email>]"
 
 -- `--help` / `-h` (anywhere in the arguments): the full usage, printed on stdout with exit 0
 NewProject.HELP = NewProject.USAGE
@@ -42,7 +42,8 @@ the repo root is the game, StudWork is the git submodule studwork/ pinned at a r
   --url <studwork-url>   where to clone StudWork from (default: the public repo; a local path works)
   --tag vX.Y.Z           the StudWork release to pin (default: this checkout's version)
   --ref <branch|commit>  development pin at an exact detached commit; later lint/publish refuse it
-  --no-install           skip rokit/wally: copy this checkout's packages (offline, tests)
+  --no-install           skip rokit/wally: copy this checkout's packages and cached type definitions
+  --type-defs <file>     seed offline Roblox type definitions (for the target's pinned luau-lsp)
   --author-name <name>   the project's repo-local git identity (default: $STUDWORK_AUTHOR_NAME, else
   --author-email <email> this checkout's own repo-local identity, else git's global one)
   --help, -h             this text
@@ -67,6 +68,7 @@ export type Opts = {
 	tag: string?,
 	ref: string?,
 	install: boolean,
+	typeDefs: string?,
 	authorName: string?,
 	authorEmail: string?,
 }
@@ -100,6 +102,7 @@ local VALUE_OPTIONS = {
 	["--url"] = "url",
 	["--tag"] = "tag",
 	["--ref"] = "ref",
+	["--type-defs"] = "typeDefs",
 	["--author-name"] = "authorName",
 	["--author-email"] = "authorEmail",
 }
@@ -199,6 +202,7 @@ function NewProject.parseArgs(args: { string }, validName: (string) -> boolean):
 		tag = values.tag,
 		ref = values.ref,
 		install = install,
+		typeDefs = values.typeDefs,
 		authorName = values.authorName,
 		authorEmail = values.authorEmail,
 	},
