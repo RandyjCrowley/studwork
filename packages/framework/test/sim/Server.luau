@@ -717,6 +717,7 @@ function Server._fixtureConfig(self): (any, any)
 		modules = refs,
 		config = config,
 		items = items,
+		itemRenames = copy(fixture.itemRenames),
 		products = copy(fixture.products),
 		events = copy(fixture.events),
 		compliance = copy(fixture.compliance),

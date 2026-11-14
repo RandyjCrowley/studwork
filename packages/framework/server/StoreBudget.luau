@@ -140,6 +140,9 @@ function StoreBudget.new(opts: any): any
 	local pending: { [string]: { [string]: number } } = {}
 	local known: { [string]: { [string]: number } } = {}
 	local knownVersion: { [string]: number } = {}
+	-- Exact local deadlines emit release deltas into the bounded hourly census format.
+	local expirations: { [number]: { [string]: number } } = {}
+	local deadlines: { number } = {}
 
 	function b.liveHour(key: string): boolean
 		return hourOf(key) >= math.floor(now() / 3600)
@@ -289,7 +292,70 @@ function StoreBudget.new(opts: any): any
 		return total
 	end
 
+	local function addPending(moduleName: string, key: string, bytes: number)
+		local map = pending[moduleName] or {}
+		pending[moduleName] = map
+		map[key] = (map[key] or 0) + bytes
+		if map[key] == 0 then
+			map[key] = nil
+		end
+	end
+
+	local function expireMemory()
+		local t = now()
+		while #deadlines > 0 and deadlines[1] <= t do
+			local at = deadlines[1]
+			local last = table.remove(deadlines) :: number
+			if #deadlines > 0 then
+				deadlines[1] = last
+				local i = 1
+				while i * 2 <= #deadlines do
+					local child = i * 2
+					if child < #deadlines and deadlines[child + 1] < deadlines[child] then
+						child += 1
+					end
+					if deadlines[i] <= deadlines[child] then
+						break
+					end
+					deadlines[i], deadlines[child] = deadlines[child], deadlines[i]
+					i = child
+				end
+			end
+			local key = StoreBudget.hourKey(at)
+			for name, bytes in expirations[at] do
+				if b.liveHour(key) then
+					addPending(name, key, -bytes)
+				end
+			end
+			expirations[at] = nil
+		end
+	end
+
+	local function recordMemory(moduleName: string, bytes: number, at: number)
+		if at <= now() or bytes <= 0 then
+			return
+		end
+		local map = expirations[at]
+		if map == nil then
+			map = {}
+			expirations[at] = map
+			table.insert(deadlines, at)
+			local i = #deadlines
+			while i > 1 do
+				local parent = math.floor(i / 2)
+				if deadlines[parent] <= deadlines[i] then
+					break
+				end
+				deadlines[parent], deadlines[i] = deadlines[i], deadlines[parent]
+				i = parent
+			end
+		end
+		map[moduleName] = (map[moduleName] or 0) + bytes
+		addPending(moduleName, StoreBudget.hourKey(at), bytes)
+	end
+
 	function b.moduleBytes(moduleName: string): number
+		expireMemory()
 		return math.max(0, sumLive(known[moduleName]) + sumLive(pending[moduleName]))
 	end
 
@@ -312,15 +378,6 @@ function StoreBudget.new(opts: any): any
 		return config.memory.shares[moduleName] or config.memory.defaultShare
 	end
 
-	local function addPending(moduleName: string, key: string, bytes: number)
-		local map = pending[moduleName] or {}
-		pending[moduleName] = map
-		map[key] = (map[key] or 0) + bytes
-		if map[key] == 0 then
-			map[key] = nil
-		end
-	end
-
 	function b.chargeMemory(moduleName: string, bytes: number, expiresAt: number?): boolean
 		if bytes <= 0 then
 			return true
@@ -332,23 +389,31 @@ function StoreBudget.new(opts: any): any
 		if b.totalBytes() + bytes > (1 - config.memory.reserve) * quota then
 			return false
 		end
-		addPending(
-			moduleName,
-			StoreBudget.hourKey(expiresAt or (now() + StoreBudget.DEFAULT_LIFETIME)),
-			bytes
-		)
+		recordMemory(moduleName, bytes, expiresAt or (now() + StoreBudget.DEFAULT_LIFETIME))
 		return true
 	end
 
-	function b.releaseMemory(moduleName: string, bytes: number, expiresAt: number?)
-		if bytes <= 0 then
-			return
+	local function releaseMemory(moduleName: string, bytes: number, at: number): number
+		expireMemory()
+		local map = expirations[at]
+		local released = math.min(math.max(0, bytes), if map then map[moduleName] or 0 else 0)
+		if released > 0 then
+			map[moduleName] -= released
+			addPending(moduleName, StoreBudget.hourKey(at), -released)
 		end
-		addPending(
-			moduleName,
-			StoreBudget.hourKey(expiresAt or (now() + StoreBudget.DEFAULT_LIFETIME)),
-			-bytes
-		)
+		return released
+	end
+
+	function b.releaseMemory(moduleName: string, bytes: number, expiresAt: number?)
+		releaseMemory(moduleName, bytes, expiresAt or (now() + StoreBudget.DEFAULT_LIFETIME))
+	end
+
+	-- Move only this server's already admitted, live bytes; this cannot admit new memory.
+	function b.retimeMemory(moduleName: string, bytes: number, oldExpiry: number, newExpiry: number)
+		if oldExpiry ~= newExpiry then
+			local released = releaseMemory(moduleName, bytes, oldExpiry)
+			recordMemory(moduleName, released, newExpiry)
+		end
 	end
 
 	local function pruned(map: { [string]: number }?): { [string]: number }
@@ -364,6 +429,7 @@ function StoreBudget.new(opts: any): any
 
 	-- the deltas move into `known` at once, so the estimate doesn't dip while the report is in flight
 	function b.takeUsage(): { [string]: { [string]: number } }
+		expireMemory()
 		local out = {}
 		for name, map in pending do
 			local live = pruned(map)
@@ -404,6 +470,7 @@ function StoreBudget.new(opts: any): any
 	end
 
 	function b.known(): { [string]: { v: number, h: { [string]: number } } }
+		expireMemory()
 		local out = {}
 		for name, map in known do
 			local live = pruned(map)
