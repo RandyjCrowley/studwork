@@ -288,6 +288,13 @@ If either equal result is legacy untimed, keep it untimed until a real winning v
 Set chooses the entire pair by revision; a genuine return to an old value has a new time.
 These same rules apply to periodic and all-time storage.
 
+Fresh all-time earliest `max`/`sum` boards atomically preserve better intervening numeric-only
+writes and fold strict improvements back untimed; equal canonical metadata stays authoritative.
+This provenance-gated import is not retroactive for existing unmarked canonical data. Drain/fence
+numeric-only writers before earliest `set` or adopting unmarked canonical boards, and do not mix
+older canonical writers that discard the marker. Cumulative `sum` totals merge by maximum,
+not addition across independent producers. Both submit and repair use this rule (§25.2).
+
 All-time repair is independently discoverable: before canonical/index writes, enroll the user
 in the kit's durable bounded-node radix directory (§25.2). Membership never expires or clears
 on completion; fair background/reader-driven sweeps revisit even clean users without another

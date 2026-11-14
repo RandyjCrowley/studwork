@@ -1716,6 +1716,14 @@ Storage and compatibility:
   not proof of causally latest cross-server `set` under skew. Seed missing metadata from a
   known legacy ordered value on first mutation, preserving the better legacy `max`/`sum`
   value without fabricating time. Failed reads are not missing data.
+  Fresh `max`/`sum` canonical boards record a rule-specific numeric-coexistence marker.
+  Submit and repair atomically merge the numeric index; a strictly better acknowledged
+  numeric winner is folded back untimed against the latest canonical pair. Equal/current
+  canonical metadata stays authoritative; sum combines cumulative totals by maximum, not
+  addition. Existing unmarked canonical boards are not retroactively opted in. Drain/fence
+  numeric-only writers before earliest `set` or adopting unmarked canonical data; older
+  canonical writers that discard the marker must not coexist. This is eventual convergence,
+  not a two-store atomic snapshot or independent-producer sum accumulation.
 - **Durable discovery, not a transient dirty list.** The kit owns an append-only decimal
   radix directory in `ctx.data.shared`: root `r`, nodes `r/<prefix>`, each containing at most
   ten digit edges. Encode each valid positive safe-integer userId as a zero-padded 16-digit
