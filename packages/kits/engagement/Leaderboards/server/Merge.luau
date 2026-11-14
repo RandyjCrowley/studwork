@@ -17,7 +17,7 @@
 
 local Merge = {}
 
-export type Row = { u: number, n: string, v: number, at: number?, revision: any? }
+export type Row = { u: number, n: string, v: number }
 
 function Merge.normalize(value: any): number?
 	if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
@@ -60,7 +60,7 @@ function Merge.beatsCut(order: string, value: number, cut: number): boolean
 	return value > cut
 end
 
-function Merge.sortRows(order: string, rows: { Row }, tieBreak: string?)
+function Merge.sortRows(order: string, rows: { Row })
 	table.sort(rows, function(a: Row, b: Row): boolean
 		if a.v ~= b.v then
 			if order == "asc" then
@@ -68,14 +68,11 @@ function Merge.sortRows(order: string, rows: { Row }, tieBreak: string?)
 			end
 			return a.v > b.v
 		end
-		if tieBreak == "earliest" and a.at ~= b.at then
-			return (a.at or math.huge) < (b.at or math.huge)
-		end
 		return a.u < b.u
 	end)
 end
 
-function Merge.mergeRows(order: string, topN: number, lists: { { Row } }, tieBreak: string?): { Row }
+function Merge.mergeRows(order: string, topN: number, lists: { { Row } }): { Row }
 	local byUser: { [number]: Row } = {}
 	for _, list in lists do
 		for _, row in list do
@@ -89,7 +86,7 @@ function Merge.mergeRows(order: string, topN: number, lists: { { Row } }, tieBre
 	for _, row in byUser do
 		table.insert(out, row)
 	end
-	Merge.sortRows(order, out, tieBreak)
+	Merge.sortRows(order, out)
 	while #out > topN do
 		table.remove(out)
 	end

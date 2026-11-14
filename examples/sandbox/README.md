@@ -41,12 +41,9 @@ Four labelled proximity prompts stand beside spawn:
 - **Start timed run**, then **Finish timed run** submits a server-measured centisecond duration
   to the ascending `fastestRun` board. Open it from Actions → Modal hold / run board → Centisecond
   run board, or choose its tab in Leaderboards. Prompt handlers validate server-side proximity;
-  clients supply neither the duration nor a target user id. The board opts into earliest ties:
-  equal values use the recorded server achievement timestamp, then numeric user id when the
-  timestamps match. Centisecond **values** do not imply centisecond achievement timestamps.
-  `Leaderboards/client/EarliestIntegration.spec.luau` exercises real submissions through the
-  server cache, replication, actual client State readers and centisecond plan for all-time,
-  daily and weekly boards, including reverse-user-id ties, cached late joins/rejoins and pinned self.
+  clients supply neither the duration nor a target user id. Equal values use numeric user ID;
+  earliest achievement-time tie-breaking is deferred. Centisecond formatting remains supported.
+  The client integration spec exercises submissions, replication, cached joins and pinned self.
 
 The starting Pebble uses an asymmetric arrow model. Each plot's amber first slot has
 `DisplayYaw=180`; other slots use the zero-degree default, so subsequent arrow copies make the

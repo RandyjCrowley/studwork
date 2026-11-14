@@ -7,10 +7,10 @@ local GameModule = require(RS.GameModule.module)
 local fs = (getmetatable(getfenv(1)) :: any).__index.require("@lune/fs")
 
 describe("sandbox presentation evidence controls", function()
-	it("uses custom bottom HUD toasts, earliest centisecond run config and a rotated slot", function()
+	it("uses custom bottom HUD toasts, userId centisecond run config and a rotated slot", function()
 		expect(Config.client.hud.toasts.maxVisible).toBe(2)
 		expect(Config.config.Leaderboards.boards.fastestRun.order).toBe("asc")
-		expect(Config.config.Leaderboards.boards.fastestRun.tieBreak).toBe("earliest")
+		expect(Config.config.Leaderboards.boards.fastestRun.tieBreak).toBe(nil)
 		expect(fs.readFile("examples/sandbox/src/server/World.luau")).toContain(
 			'pad:SetAttribute("DisplayYaw", 180)'
 		)

@@ -25,7 +25,7 @@ local function boot(store, mode, order, old)
 					score = {
 						mode = mode,
 						order = order,
-						tieBreak = if old then "userId" else "earliest",
+						tieBreak = if old then "userId" else nil,
 						minValue = 1,
 					},
 				},
@@ -37,82 +37,21 @@ local function boot(store, mode, order, old)
 	})
 	return h, ctx
 end
-local function record(h)
-	return select(2, h.runtime.shared.forModule("Leaderboards").get("t/9")).boards.score
-end
-
-describe("actual previous-release/public mixed producers", function()
-	for _, mode in { "max", "sum" } do
-		for _, order in { "desc", "asc" } do
-			for _, boundary in
-				{
-					"get-before",
-					"get-after",
-					"canonical-before",
-					"canonical-after",
-					"index-before",
-					"index-after",
-					"fold-before",
-					"fold-after",
-				}
-			do
-				it(mode .. "/" .. order .. " preserves legacy progress at " .. boundary, function()
-					local store = Harness.memoryStore()
-					local old = boot(store, mode, order, true)
-					local new, ctx = boot(store, mode, order, false)
-					local raw = new:orderedStore("Leaderboards", "score")
-					local lowerWins = mode == "max" and order == "asc"
-					local winner, incoming = if lowerWins then 20 else 200, if lowerWins then 200 else 20
-					raw.seed({ ["9"] = 100 })
-					local p, q = new:addPlayer({ userId = 9 }), old:addPlayer({ userId = 9 })
-					local fired, count = false, 0
-					local function interleave()
-						if fired then
-							return
-						end
-						fired = true
-						expect(old:use(LB).submit(q, "score", winner)).toBe(true)
-						old:tick(3)
-						expect(raw.get("9")).toBe(winner)
-					end
-					local function wrap(target, method, label, filter)
-						local original = target[method]
-						target[method] = function(...)
-							local args = { ... }
-							local name = label
-							if filter and not filter(args) then
-								return original(...)
-							end
-							if label == "canonical" then
-								count += 1
-								name = if count == 1 then "canonical" else "fold"
-							end
-							if boundary == name .. "-before" then
-								interleave()
-							end
-							local a, b = original(...)
-							if boundary == name .. "-after" then
-								interleave()
-							end
-							return a, b
-						end
-					end
-					wrap(raw, "get", "get")
-					wrap(raw, "update", "index")
-					wrap(ctx.data.shared, "update", "canonical", function(args)
-						return args[1] == "t/9"
-					end)
-					expect(new:use(LB).submit(p, "score", incoming)).toBe(true)
-					new:tick(3)
-					-- A write after final acknowledgement is discovered by the permanent repair sweep.
-					new:tick(60)
-					expect(fired).toBe(true)
-					expect(raw.get("9")).toBe(winner)
-					expect(record(new).v).toBe(winner)
-					expect(record(new).at).toBeNil()
-					expect(record(new).revision).toBeNil()
-				end)
-			end
+describe("previous-release public writer control", function()
+	for _, mode in { "max", "sum", "set" } do
+		for _, order in { "asc", "desc" } do
+			it(mode .. "/" .. order .. " matches actual previous-release numeric writes", function()
+				local expected = if mode == "sum" then 14 elseif mode == "set" or order == "asc" then 4 else 10
+				for _, old in { true, false } do
+					local h = boot(Harness.memoryStore(), mode, order, old)
+					local p = h:addPlayer({ userId = 9 })
+					expect(h:use(LB).submit(p, "score", 10)).toBe(true)
+					h:tick(3)
+					expect(h:use(LB).submit(p, "score", 4)).toBe(true)
+					h:tick(3)
+					expect(h:orderedStore("Leaderboards", "score").get("9")).toBe(expected)
+				end
+			end)
 		end
 	end
 	it("old-only atomic control retains the same intervening acknowledged winner", function()

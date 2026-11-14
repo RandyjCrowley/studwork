@@ -123,7 +123,6 @@ local Balance = {
 				source = { kind = "submit" },
 				mode = "max",
 				order = "asc",
-				tieBreak = "earliest",
 				topN = 25,
 			},
 		},
