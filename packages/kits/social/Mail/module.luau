@@ -22,7 +22,7 @@ local StudWork = require(ReplicatedStorage:WaitForChild("Framework"))
 return StudWork.defineModule({
 	name = "Mail",
 	version = "1.3.0",
-	framework = "^1.3.0",
+	framework = "^1.9.0",
 	description = "Cross-server mail, mailbox, crash-safe outbox and gift escrow (social kit)",
 	config = {
 		schema = {

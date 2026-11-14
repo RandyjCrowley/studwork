@@ -54,11 +54,11 @@ local function bootOk(modules, opts)
 end
 
 describe("moderation kit definitions", function()
-	it("are normal modules on framework ^1.7.0", function()
+	it("are normal modules with their expected framework ranges", function()
 		for _, ref in { Admin, Moderation, Reports } do
 			expect(StudWork.isModuleRef(ref)).toBe(true)
 			expect(ref.version).toBe("1.0.0")
-			expect(ref.framework).toBe("^1.7.0")
+			expect(ref.framework).toBe(if ref == Admin then "^1.9.0" else "^1.7.0")
 		end
 		expect(Admin.name).toBe("Admin")
 		expect(Moderation.name).toBe("Moderation")

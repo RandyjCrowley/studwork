@@ -175,7 +175,7 @@ end
 return StudWork.defineModule({
 	name = "Admin",
 	version = "1.0.0",
-	framework = "^1.7.0",
+	framework = "^1.9.0",
 	description = "Staff roles, permissions and the staff panel (moderation kit)",
 	optional = { Economy, TextFilter },
 	config = {

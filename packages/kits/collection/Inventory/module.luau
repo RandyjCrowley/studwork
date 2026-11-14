@@ -72,7 +72,7 @@ end
 return StudWork.defineModule({
 	name = "Inventory",
 	version = "1.3.0",
-	framework = "^1.3.0",
+	framework = "^1.9.0",
 	description = "Per-player item instances: cap, transfer, gifts (collection kit)",
 	dependsOn = { Items },
 	optional = { Mail },

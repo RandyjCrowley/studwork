@@ -37,7 +37,7 @@ local Resolve = require(script.Resolve)
 
 local StudWork = {}
 
-StudWork.VERSION = "1.8.0"
+StudWork.VERSION = "1.9.0"
 
 export type ModuleRef<API = any, TxAPI = any, ClientAPI = any> = any
 

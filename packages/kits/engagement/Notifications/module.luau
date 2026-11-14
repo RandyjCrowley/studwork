@@ -22,7 +22,7 @@ local Streak =
 return StudWork.defineModule({
 	name = "Notifications",
 	version = "1.0.0",
-	framework = "^1.7.0",
+	framework = "^1.9.0",
 	description = "Experience notifications: opt-in prompt, templates, scheduled sends (engagement kit)",
 	optional = { Streak },
 	config = {

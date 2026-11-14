@@ -189,13 +189,12 @@ but it is a small part of the total.
   `oncePerPlayer = false` is refused in this version.
 - **Workaround:** never reintroduce a retired id; give a new promotion a new id.
 
-### O37. Framework console commands ignore Admin roles
-- **Where:** the framework console (`economy grant`, `data dump` and the other framework commands).
-- **What fails:** these commands keep the framework's admin rule (`ServerConfig.admins`); no hook lets
-  a module govern them, so the moderation kit's roles and limits don't apply to them. Every kit
-  console command also runs as `by = "console"`, so the audit can't tell who typed it.
-- **Workaround:** keep `ServerConfig.admins` to people trusted with every command. Proposed for a
-  later release: a console permission hook and `ctx.framework.isAdmin(player)` (module-api §24.2).
+### O37. Console audit entries do not identify the caller
+- **Where:** kit console command audit records.
+- **What remains:** kit commands can still record `by = "console"` rather than the actual caller.
+  The generic console authorizer and Admin integration now enforce permissions; they do not fix
+  this audit attribution limitation.
+- **Workaround:** restrict console access to trusted operators and retain independent access logs.
 
 ## Low
 
@@ -408,24 +407,13 @@ at most once per `nextSeconds`. An answer that depends on something else (time o
 value with no signal) updates on the next such signal. Register a source with a `changed` signal
 for it, or call `Goals.setNext` again to refresh everyone.
 
-### O21. Quests tick cost in the worst-case bench is over the v1.7.0 budget (accepted for v1.8.0)
+### O21. Quests worst-case tick budget needs final release verification
 
-**Accepted for v1.8.0.** `tools/bench` variant `KITS-QUESTS` is a stress case: KITS-ALL plus Quests and
-Goals, 50 players each progressing all 10 active quests every bench tick (one `progress` call per
-player per tick on a key shared by all 10 quests: 500 quest updates per tick), `replicateSeconds = 1`. It measures ~1.34 ms per tick against KITS-ALL's ~0.85
-(budget 1.128).
-The bench without the kit (KITS-ALL) is unaffected and stays within its budget. A real game rarely moves
-every quest of every player every tick. About 0.24 ms is the floor of having the modules loaded: the
-framework re-snapshots every module's replicated state each tick (~0.10), folds (~0.09) and `progress`
-(~0.05); the rest is the live-progress sends at a 1 s cadence. The default stays `replicateSeconds = 1`
-so progress feels live; busy games can raise it to 3 (~1.23 ms) or 5 (~1.14 ms, with
-`foldSeconds = 120`).
-
-**Follow-up for v1.8.1 (framework):** the replication step clones each player's wrapper tables every tick
-(`packages/framework/server/Replication/init.luau`, around line 139: the merged `extra` table in
-`moduleState`, and line 160: the framework table in `build`) and re-copies any module whose data
-changed. Reusing unchanged wrappers and copying only what changed makes every module cheaper, not
-only Quests.
+The earlier v1.8.0 stress case exceeded the 1.13 ms/tick limit. A quiet pre-deferral run on
+`a6e7e69` measured `KITS-QUESTS` at 1.019 ms/tick and `KITS-ALL` at 0.722 ms/tick; this is a
+measurement, not a final-release result. The final release must rerun the complete benchmark after
+the scope change before this issue can be closed. The stress case uses 50 players progressing ten
+quests each tick at `replicateSeconds = 1`; busy games can raise that cadence interval.
 
 ### O22. Unsaved quest progress is dropped when the Quests flag goes off and the player leaves
 
@@ -531,16 +519,12 @@ test-world limitation, not a Movement bug.
 - **Workaround:** a game puts only keys, numbers or already-filtered text in registered tab cells;
   use the Admin `flag` to remove a demoted staff member's powers at once.
 
-### O39. `ctx.data.shared` has no read
-- **Where:** the moderation kit's shared keys (the audit day directory, the per-target audit index,
-  `bans/p/<userId>`, `r/t/<userId>`).
-- **What fails:** the kit's "reads" of shared keys are `update`s returning `old`, i.e. full writes
-  that spend the per-server DataStore budget player saves also use. The kit avoids polling them
-  (sorted map indexes instead), rate-limits audit reads (one per 5 s per staff, cached 30 s) and
-  bounds a day read to the directory plus `audit.chunksPerRead` chunks, so older chunks of a busy day
-  need more pages.
-- **Workaround:** none in the kit. Proposed framework fix: `ctx.data.shared.get(key)` (module-api
-  §24.3).
+### O39. Moderation shared-key reads still consume write budget
+- **Where:** moderation kit shared audit and pending keys.
+- **What remains:** `ctx.data.shared.get` is available as a read-only provider, but existing kit
+  callers still use update-as-read in places, consuming write budget. Audit reads remain rate-limited
+  and paged.
+- **Workaround:** budget for these writes; use `shared.get` for new read-only consumers.
 
 ### O40. Moderation's sorted map index entries expire
 - **Where:** the `pending` and `queue` sorted map indexes (Moderation, Reports).
@@ -593,25 +577,6 @@ test-world limitation, not a Movement bug.
 - **Workaround:** raise `config.TextFilter.maxLength` when the moderation kit is on. Sizes that games
   need to tune can move into config later (additive).
 
-### O43. `tools/make-module` scaffolds `framework = "^1.3.0"`
-- **Where:** `tools/make-module`, `templates/module/`.
-- **What fails:** a module that uses a v1.7.0+ kit (the moderation kit needs `^1.7.0`) must raise the
-  range by hand.
-- **Workaround:** edit `framework` in the new `module.luau`. Proposed: scaffold
-  `"^<StudWork.VERSION major.minor>.0"` of the checkout running the tool.
-
-### O44. Generated specs are `--!nocheck` and testing.md doesn't say why
-- **Where:** generated `*.spec.luau` files, `docs/framework/testing.md`.
-- **What fails:** `require(script.Parent.ServerConfig)` (testing.md's own example) is "Unknown
-  require" in a `--!strict` spec, since specs aren't in the sourcemap.
-- **Workaround:** keep `--!nocheck` in specs (the scaffold's convention), or cast requires
-  `(require :: any)(...)` in a `--!strict` one. The moderation kit page says this meanwhile.
-
-### O45. `tools/sync-projects` keeps a deleted `client/` mapping
-- **Where:** `tools/sync-projects`.
-- **What fails:** after `tools/make-module` and deleting the generated `client/` folder, the module's
-  client mapping stays in `default.project.json`.
-- **Workaround:** remove the mapping by hand.
 
 ### U1. `UI.Modal` needs a ScreenGui with `ZIndexBehavior = Sibling`
 
@@ -705,20 +670,6 @@ hook environment broke the check's `git -C` calls).
   place, linted and type-checked, but a `Boot.spec` running in the sim doesn't see it.
 - **Workaround:** keep game code under `src/` and `modules/` (the layout `tools/new-project` makes).
 
-### S5. `tools/new-project` can only pin a release tag
-- **Where:** `tools/new-project`, `docs/framework/single-game-project.md`.
-- **What fails:** only `--tag vX.Y.Z` is accepted, so an unreleased kit on a branch can't be tried in
-  a fresh project, and the page doesn't say so.
-- **Workaround:** clone the branch locally, make a local annotated tag in that clone only, and pass
-  the clone as `--url` with that `--tag` (the moderation kit page shows this). Proposed: `--ref
-  <branch|sha>` for trying a branch (never for a real game; the lint keeps refusing an untagged
-  `studwork/` HEAD for publishing).
-
-### S6. `tools/new-project`'s final hint names the game
-- **Where:** `tools/new-project`.
-- **What fails:** it prints new-game's "Next: ... `tools/dev <name>`", but in a single-game project
-  the tools take no game name (`tools/dev`).
-- **Workaround:** run the tools without a game name. Proposed: a single-game hint without the name.
 
 ## Not verified live
 
@@ -751,6 +702,11 @@ Code comments, `CHANGELOG.md` and `docs/decisions.md` still cite some ids of iss
 
 | Id | Fixed in | What it was |
 |---|---|---|
+| O43 | v1.9.0 | Module scaffolds use the current framework major/minor version |
+| O44 | v1.9.0 | Testing documentation explains generated `--!nocheck` specs |
+| O45 | v1.9.0 | Sync removes a deleted generated client mapping |
+| S5 | v1.9.0 | New projects accept an explicit development ref as well as a release tag |
+| S6 | v1.9.0 | Single-game next-step hints omit the game name |
 | N1 | v1.2.0 | A Mail handler that couldn't accept a message dead-lettered it; now it waits in the mailbox |
 | N2 | v1.1.0 | A failed `PolicyService` lookup stayed unknown; now it is retried |
 | N3 | v1.2.0 | Items registered later weren't added to odds already disclosed to clients |

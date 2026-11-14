@@ -11,6 +11,48 @@ Identifiers like `R19` or `V1` are issue ids: open ones are listed in [docs/know
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-11-14
+
+An additive cleanup release; no new kits. Live Roblox services, native device emulation and a
+two-player session have not been verified. See [known issues](docs/known-issues.md) and manual QA.
+
+### Added
+
+- `GameConfig.itemRenames` validates item-id mappings at boot. Inventory's load transform preserves
+  copy identity and provenance; Mail rewrites queued gift item ids. The public load transform runs
+  after migrations and before sanitization.
+- Leaderboard centisecond formatting (`m:ss.cc`), explicit `userId` tie ordering among fetched rows,
+  and the independent ordered-store `topWithTies` API with a bounded scan and explicit failure when
+  complete boundary ties cannot be proven. A kit fetch cutoff can exclude tied rows. Achievement-time
+  ordering (`tieBreak = "earliest"`) is **not shipped**: it fails boot; no migration is supported.
+- Public Rarity maximum luck, Plot item facing and label configuration, configurable HUD toast layout,
+  and toast holding while a modal is open.
+- Read-only `ctx.data.shared.get`, generic console authorization and admin checks, and MemoryStore
+  request-unit reservations; Admin registers the console policy when enabled. Public Lune harness
+  helpers support player-console authorization tests and Roblox value constructors in Config.
+- `tools/new-project --ref` supports development branches or commits; release-tag pinning remains
+  available. Public testing recipes cover save renames and console authorization.
+
+### Changed
+
+- Replication reuses unchanged subtrees and reduces transaction allocation. A quiet pre-deferral
+  benchmark measured KITS-QUESTS 1.019 ms/tick against the 1.13 ms gate; the final release benchmark
+  remains required (O21). Carry's separate performance issue remains open (O30).
+- Notification scheduling adopts older queued jobs. A successful HTTP 2xx is not sent again while
+  ledger completion is retried. To avoid duplicate sends, a crash or ambiguous result around request
+  issuance can instead lose a notification; this is not an end-to-end delivery guarantee.
+- `tools/make-module` targets the current framework major/minor; `tools/new-project` prints the
+  single-game next-step hint without a game name. Generated-spec typechecking conventions are
+  documented.
+
+### Fixed
+
+- Scheduled Notifications reserve request budget for completion before sending, addressing repeat
+  sends after a successful request when an empty server cannot immediately finish ledger writes.
+- `tools/make-migration` formats only its output and resolves section names referenced by `data.key`;
+  `tools/sync-projects` removes stale generated client mappings.
+- Placeholder notification documentation matches its informational log level.
+
 ## [1.8.0] - 2026-11-13
 
 Five new kits with ten kit modules: quests (Quests, Goals), carry (Carry, Movement), companions
@@ -766,7 +808,8 @@ First release: the foundation services and kits.
   instead of an unprocessed purchase loop.
 - Leaving or shutting down no longer kicks with "opened in another server".
 
-[Unreleased]: https://github.com/RandyjCrowley/studwork/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/RandyjCrowley/studwork/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/RandyjCrowley/studwork/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/RandyjCrowley/studwork/compare/v1.7.1...v1.8.0
 [1.7.1]: https://github.com/RandyjCrowley/studwork/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/RandyjCrowley/studwork/compare/v1.6.2...v1.7.0

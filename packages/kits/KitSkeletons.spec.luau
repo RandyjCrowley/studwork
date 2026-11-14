@@ -17,11 +17,11 @@ local Badges = kit("Badges")
 local TextFilter = kit("TextFilter")
 
 describe("v1.7.0 kit definitions", function()
-	it("are normal modules on framework ^1.7.0 with their save sections", function()
+	it("are normal modules with their expected framework ranges and save sections", function()
 		for _, ref in { Notifications, Leaderboards, Badges, TextFilter } do
 			expect(StudWork.isModuleRef(ref)).toBe(true)
 			expect(ref.version).toBe("1.0.0")
-			expect(ref.framework).toBe("^1.7.0")
+			expect(ref.framework).toBe(if ref == Notifications then "^1.9.0" else "^1.7.0")
 			expect(ref.data.version).toBe(1)
 		end
 		expect(Notifications.data.key).toBe("notifications")

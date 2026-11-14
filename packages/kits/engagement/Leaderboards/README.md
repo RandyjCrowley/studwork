@@ -16,6 +16,7 @@ Specs: `packages/kits/engagement/tests/Leaderboards*.spec.luau`, `client/State.s
 
 ## Precision and ties
 
-Equal values use numeric user ID. `tieBreak = "earliest"` is deferred and fails at boot;
+Equal values among fetched rows use numeric user ID; a fetch cutoff can exclude tied rows.
+`tieBreak = "earliest"` is deferred and fails at boot;
 no migration from numeric-only data to achievement-time ordering is currently supported.
 The UI `format = "centiseconds"` remains available for values measured in hundredths.
