@@ -24,7 +24,7 @@ local function boot(extra)
 	table.insert(modules, GameModule) -- the framework adds the game's module at boot; a spec lists it
 	local options = {
 		gameId = Config.gameId, modules = modules, config = Config.config,
-		items = Config.items, products = Config.products, events = Config.events,
+		items = Config.items, itemRenames = Config.itemRenames, products = Config.products, events = Config.events,
 		serverConfig = ServerConfig, isStudio = true,
 	}
 	-- the rest of GameConfig the kits read (a kit's `flag` needs the game's `flags`): the scaffold's spec
@@ -63,7 +63,7 @@ How the pieces are found:
 ### Harness options
 
 `modules` (required) and the `GameConfig` fields: `gameId`, `config` (`config.<Module>` tables),
-`items`, `products`, `events`, `theme`, `compliance`, `analytics`, `flags`, `flagOverride`,
+`items`, `itemRenames` (v1.9.0), `products`, `events`, `theme`, `compliance`, `analytics`, `flags`, `flagOverride`,
 `environments`, `strings`, `localization`, `storeBudgets`; plus `serverConfig` (the second argument
 of `StudWork.start`: admins, hidden flags, `openCloud.secrets`) and these test-only options:
 
@@ -94,7 +94,8 @@ of `StudWork.start`: admins, hidden flags, `openCloud.secrets`) and these test-o
 | `h.clock` | the fake clock (seconds); add to it to jump time without ticking |
 | `h:use(Ref)` | a module's frozen public API (what `StudWork.use` returns) |
 | `h:action(p, Ref, "name", ...)` | **the client calling a module's action** (below) -> `(ok, result \| reason)` |
-| `h:console(...)` | one console line, e.g. `h:console("economy", "grant", "100", "Coins", "1")` -> the reply text |
+| `h:console(...)` | one trusted server console line, e.g. `h:console("economy", "grant", "100", "Coins", "1")` -> the reply text |
+| `h:consoleAs(player, line)` | v1.9.0: active player caller through the real policy -> `(ok, result)`; see the Admin recipe below |
 | `h:sent(Module?, Event?)` | what the server sent to clients through a module's own Blink events (below) |
 | `h:fire(p, "StateInit")`, `h:state(p)` | a framework Blink client event; the replicated state that player was last sent |
 | `h:purchase(p, "Product", { retries?, redeliver?, price?, purchaseId? })`, `h:receipt({...})` | a developer-product purchase through `ProcessReceipt` |
@@ -206,3 +207,172 @@ only; this is not permission to remove strict checking from production code. A h
 strict spec can cast an unresolved require as `(require :: any)(...)` and supply test globals'
 types. Either way `tools/test` still executes the spec and its assertions; nocheck is not a
 skip. Always replace generated placeholder migration assertions with real old-save cases.
+
+## Reproduce an old item-id save (v1.9.0)
+
+Enable `Items,Inventory`, keep the target `pebble` definition in `Config.items`, and add
+`itemRenames = { old_pebble = "pebble" }` at the top level of GameConfig. Save this spec and run
+`tools/test src/server/ItemRenames.spec.luau` (games repo: prefix the game's folder).
+The exact sectioned save envelope is below: framework schema 2, Inventory section version 1,
+then `inventory.inventory[uid]`. This is an old **StudWork** save, not an arbitrary legacy store.
+A rename is not a section-version bump. The seed represents already-owned copies; do not grant
+new items with `paid:`/`paidcur:` tags (the grant API correctly refuses forged provenance).
+
+<!-- recipe: item-renames -->
+```lua
+-- src/server/ItemRenames.spec.luau (Items and Inventory enabled)
+local RS = game:GetService("ReplicatedStorage")
+local StudWork = require(RS.Framework)
+local Items = require(RS.Modules.Items.module)
+local Inventory = require(RS.Modules.Inventory.module)
+local Config = require(RS.Game.Config)
+
+describe("old inventory save", function()
+	it("renames ids without replacing copies or losing paid provenance", function()
+		local h = StudWork.test.harness({
+			modules = { Items, Inventory },
+			items = Config.items,
+			itemRenames = Config.itemRenames,
+		})
+		local copies = {}
+		for i, source in { "earned", "paid:Pack", "paidcur:Box", "earned" } do
+			local uid = "copy-" .. i
+			copies[uid] = {
+				uid = uid, itemId = if i == 4 then "retired_unknown" else "old_pebble",
+				acquiredAt = 123 + i, mutation = "Gold", meta = { note = "kept" }, source = source,
+			}
+		end
+		local p = h:addPlayer({ userId = 1, data = {
+			_framework = { schemaVersion = 2, _owners = {} },
+			_versions = { inventory = 1 },
+			inventory = { inventory = copies },
+		} })
+		expect(p.loaded).toBe(true)
+		local function check()
+			for uid, old in copies do
+				local wanted = table.clone(old)
+				wanted.itemId = if old.itemId == "old_pebble" then "pebble" else old.itemId
+				expect(h:use(Inventory).get(p, uid)).toEqual(wanted)
+			end
+			expect(h:use(Inventory).count(p)).toBe(4)
+		end
+		check()
+		h:rejoin(p) -- save, release, reload: no duplicate copies or second rename
+		expect(p.loaded).toBe(true)
+		check()
+		h:removePlayer(p) -- persist before inspecting the backing store
+		local saved = h:saved(p)
+		expect(saved._versions.inventory).toBe(1)
+		for uid, old in copies do
+			local wanted = table.clone(old)
+			wanted.itemId = if old.itemId == "old_pebble" then "pebble" else old.itemId
+			expect(saved.inventory.inventory[uid]).toEqual(wanted)
+		end
+	end)
+end)
+```
+
+No remove/add cycle or paid grant is involved. The assertions compare the complete copy (uid,
+acquisition time, mutation, metadata and paid source) before and after reload and persisted save;
+an unmapped retired id remains present. `harness({ itemRenames = Config.itemRenames })` is required:
+a Config field does not implicitly populate independently constructed harness options. The
+scaffold's `boot` helper forwards it; copied older helpers must add that field themselves.
+
+## Test Admin-gated console calls (v1.9.0)
+
+`h:consoleAs(player, line) -> (ok, result)` calls the real console dispatcher with an active
+player from **that harness**. It rejects nil, user ids, lookalike tables, another harness's player
+and removed players with `(false, "no_permission")`; it never promotes them to the trusted nil
+caller. Default harness players are userdata Instances with `IsA("Player")`.
+`h:console(...)` is unchanged: trusted server caller, nil handler player, string reply.
+`ok` describes authorization/handler execution, not an application success value: a handler that
+returns false produces `(true, false)`. An authorization denial produces `(false, "no_permission")`.
+
+Enable Admin and save the following as `src/server/ConsoleRoles.spec.luau`. Run
+`tools/test src/server/ConsoleRoles.spec.luau`. Admin installs the authorizer; the probe only
+registers commands, **never a second authorizer**. Explicit helper/moderator entries and a helper
+Studio fallback make the denial meaningful even with `isStudio = true`. The final test uses an
+injected offline GroupService failure to exercise unresolved live roles, with no real lookup.
+
+<!-- recipe: console-roles -->
+```lua
+-- src/server/ConsoleRoles.spec.luau (Admin enabled)
+local RS = game:GetService("ReplicatedStorage")
+local StudWork = require(RS.Framework)
+local Admin = require(RS.Modules.Admin.module)
+local function boot(options)
+	local Probe = StudWork.defineModule({ name = "Probe", version = "1.0.0", framework = "^1.3.0" })
+	local opts = {
+		modules = { Admin, Probe }, isStudio = true,
+		config = { Admin = { studioRole = "helper" } },
+		serverConfig = { Admin = { users = { [1] = "owner", [2] = "admin", [3] = "helper", [4] = "moderator" } } },
+		servers = { Probe = { init = function(ctx)
+			ctx.console.register("inspect", function(player, word)
+				return if player == nil then "trusted" else tostring(player.UserId) .. ":" .. tostring(word)
+			end, nil, { adminOnly = true })
+			ctx.console.register("fine", function() return false, "handler_denied" end)
+		end } },
+	}
+	for k, v in options or {} do opts[k] = v end
+	return StudWork.test.harness(opts)
+end
+
+describe("public player console", function()
+	it("uses installed Admin roles without a second authorizer; keeps trusted console unchanged", function()
+		local h = boot()
+		for id = 1, 5 do
+			local p = h:addPlayer({ userId = id })
+			expect(type(p)).toBe("userdata")
+			expect(typeof(p)).toBe("Instance")
+			expect(p:IsA("Player")).toBe(true)
+			local ok, result = h:consoleAs(p, "probe inspect value")
+			expect(ok).toBe(id <= 2)
+			expect(result).toBe(if id <= 2 then tostring(id) .. ":value" else "no_permission")
+		end
+		expect(h:console("probe inspect")).toBe("trusted")
+		local ok, result = h:consoleAs(h.players[1], "probe fine")
+		expect(ok).toBe(true) -- execution pcall succeeded, but the handler returned false
+		expect(result).toBe(false)
+	end)
+	it("never turns nil, user ids, forged, foreign or departed players into the trusted caller", function()
+		local h = boot()
+		local p = h:addPlayer({ userId = 1 })
+		local other = boot():addPlayer({ userId = 1 })
+		for _, value in { 1, { UserId = 1 }, other } do
+			local ok, why = h:consoleAs(value, "probe inspect")
+			expect(ok).toBe(false)
+			expect(why).toBe("no_permission")
+		end
+		expect(h:consoleAs(nil, "probe inspect")).toBe(false)
+		h:removePlayer(p)
+		expect(h:consoleAs(p, "probe inspect")).toBe(false)
+	end)
+	it("fails closed for unresolved live group roles without a lookup during dispatch", function()
+		local calls = 0
+		local h = boot({
+			isStudio = false,
+			serverConfig = { Admin = { groups = { { groupId = 123, roles = { { minRank = 1, role = "admin" } } } } } },
+			services = { GroupService = { GetRolesInGroupAsync = function()
+				calls += 1
+				error("offline group lookup failed")
+			end } },
+		})
+		local p = h:addPlayer({ userId = 8 })
+		local before = calls
+		expect(before > 0).toBe(true)
+		local ok, why = h:consoleAs(p, "probe inspect")
+		expect(ok).toBe(false)
+		expect(why).toBe("no_permission")
+		expect(calls).toBe(before)
+	end)
+end)
+```
+
+## Engine values in Lune config
+
+Use the same constructors as Studio in required Config modules: `UDim2.new`, `UDim2.fromScale`,
+`UDim2.fromOffset`, `Vector2.new` and `UDim.new`. The spec loader and each simulated server project
+Lune's real Roblox value constructors into required-module environments, so production `typeof`
+validation also runs. `Stubs.UDim2` remains an explicit table stand-in for older pure-logic specs;
+it is not accepted as a typed toast value. These are configuration/logic tests, not rendered
+placement or input/inset verification; those still need Studio/device QA.

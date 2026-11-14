@@ -55,6 +55,26 @@ try:
     command = [CORE / "tools/new-project", target, "--name", "demo", "--url", "file://" + str(source),
                "--ref", "feature/tools", "--modules", "Items,Economy", "--no-install"]
     run("branch-ref", command, contains="pre-commit: tests  ... ok")
+    # --no-install carries cached analysis metadata, not just Wally packages.
+    defs = CORE / ".cache/globalTypes-1.70.1.d.luau"
+    assert defs.is_file(), "seed the pinned Roblox definitions before the offline layout suite"
+    for folder in [target / ".cache", target / "studwork/.cache"]:
+        assert (folder / defs.name).read_bytes() == defs.read_bytes()
+    run("cached-offline-typecheck", ["tools/typecheck", "--offline"], target, contains="typecheck: clean")
+    # A fresh local clone may have packages but no ignored cache. Explicit seed is supported.
+    explicit_defs = WORK / "roblox definitions.luau"
+    shutil.copy2(defs, explicit_defs)
+    seeded = WORK / "seeded"
+    run("explicit-offline-definitions", [source / "tools/new-project", seeded, "--name", "demo", "--url", "file://" + str(source),
+                                       "--ref", sha, "--modules", "Items,Economy", "--no-install", "--type-defs", "../roblox definitions.luau"],
+        source, contains="pre-commit: tests  ... ok")
+    for folder in [seeded / ".cache", seeded / "studwork/.cache"]:
+        assert (folder / defs.name).read_bytes() == defs.read_bytes()
+    run("explicit-offline-typecheck", ["tools/typecheck", "--offline"], seeded, contains="typecheck: clean")
+    missing_seed = WORK / "missing-seed"
+    run("missing-type-defs", [source / "tools/new-project", missing_seed, "--type-defs", "absent.luau"],
+        source, ok=False, contains="--type-defs: file missing or empty")
+    assert not missing_seed.exists()
     assert git("detached-head", "rev-parse", "HEAD", cwd=target / "studwork") == sha
     git("detached", "symbolic-ref", "-q", "HEAD", cwd=target / "studwork", ok=False)
     git("untagged-head", "describe", "--tags", "--exact-match", "HEAD", cwd=target / "studwork", ok=False)

@@ -57,6 +57,7 @@ elseif cmd == "parse" then
 	out("url", opts.url)
 	out("tag", opts.tag)
 	out("ref", opts.ref)
+	out("typeDefs", opts.typeDefs)
 	out("install", if opts.install then "1" else "0")
 	out("authorName", opts.authorName)
 	out("authorEmail", opts.authorEmail)

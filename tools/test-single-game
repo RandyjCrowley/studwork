@@ -173,7 +173,7 @@ step lint tools/lint
 # (v1.6.1) without a remote: a note, and it passes
 step "lint --anchor-remote (no remote)" tools/lint --anchor-remote
 check "lint --anchor-remote: no remote default branch note" grep -q "no remote default branch" "$(logof "lint --anchor-remote (no remote)")"
-step typecheck tools/typecheck
+step typecheck tools/typecheck --offline
 step "help: build" tools/build --help
 step "help: dev" tools/dev --help
 step "help: typecheck" tools/typecheck --help

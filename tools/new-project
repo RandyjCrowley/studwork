@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tools/new-project <path> [--name <gameId>] [--modules A,B,C] [--url <studwork-url>] [--tag vX.Y.Z | --ref <branch|commit>]
-#                   [--no-install] [--author-name <name>] [--author-email <email>]
+#                   [--no-install] [--type-defs <file>] [--author-name <name>] [--author-email <email>]
 # (StudWork v1.5.0, docs/framework/single-game-project.md) Create a complete single-game project
 # at <path> (refused if it exists and is not empty): the repo root is the game, StudWork is the git
 # submodule studwork/ pinned at a release tag.
@@ -16,7 +16,7 @@
 #      .githooks/pre-commit, .gitignore, .env.example, README.md, CLAUDE.md, FRAMEWORK_REQUESTS.md)
 #   4. tools/install in the new project (toolchain + Wally packages into studwork/deps/ + hook);
 #      --no-install skips rokit/wally and copies this checkout's deps/Packages + deps/ServerPackages
-#      into studwork/deps/ instead (tests, offline), then enables the hook
+#      into studwork/deps/ instead, plus available cached type definitions (or --type-defs); enables the hook
 #   5. the first commit, through the project's real pre-commit hook (lint + tests)
 # Never writes an absolute path into a project file, except the submodule URL: --url as given, and a
 # RELATIVE local --url is resolved to an absolute path (git needs one). Local URLs are for tests and
@@ -38,7 +38,7 @@ PARSED="$(lune_tool new-project parse "$@")" || {
 	echo "$PARSED" >&2
 	exit 1
 }
-P_PATH="" P_NAME="" P_MODULES="" P_URL="" P_TAG="" P_REF="" P_INSTALL="1" P_AUTHOR_NAME="" P_AUTHOR_EMAIL=""
+P_PATH="" P_NAME="" P_MODULES="" P_URL="" P_TAG="" P_REF="" P_INSTALL="1" P_TYPE_DEFS="" P_AUTHOR_NAME="" P_AUTHOR_EMAIL=""
 while IFS="$(printf '\t')" read -r key value; do
 	case "$key" in
 	path) P_PATH="$value" ;;
@@ -47,6 +47,7 @@ while IFS="$(printf '\t')" read -r key value; do
 	url) P_URL="$value" ;;
 	tag) P_TAG="$value" ;;
 	ref) P_REF="$value" ;;
+	typeDefs) P_TYPE_DEFS="$value" ;;
 	install) P_INSTALL="$value" ;;
 	authorName) P_AUTHOR_NAME="$value" ;;
 	authorEmail) P_AUTHOR_EMAIL="$value" ;;
@@ -61,6 +62,12 @@ if [ -z "$P_REF" ] && [ -z "$P_TAG" ]; then P_TAG="v$VERSION"; fi
 
 # All git below targets a NEW repository, never the invoking hook's index/worktree.
 clear_git_repo_env
+
+# Resolve the explicit seed before changing directory or creating anything. Never fetch here.
+if [ -n "$P_TYPE_DEFS" ]; then
+	case "$P_TYPE_DEFS" in /*) ;; *) P_TYPE_DEFS="$STUDWORK_CALLER_PWD/$P_TYPE_DEFS" ;; esac
+	[ -s "$P_TYPE_DEFS" ] || die "--type-defs: file missing or empty: $P_TYPE_DEFS"
+fi
 
 # the target folder, absolute (relative to where the command was run)
 case "$P_PATH" in
@@ -187,12 +194,25 @@ else
 	done
 	tools/install --hooks-only
 fi
-# the type definitions tools/typecheck downloads: reuse this checkout's copy when it has one
-if [ -d "$CORE_ROOT/.cache" ]; then
-	mkdir -p .cache
-	for f in "$CORE_ROOT"/.cache/globalTypes-*.d.luau; do
-		[ -f "$f" ] && cp "$f" .cache/
-	done
+# The project tools read PROJECT/.cache; a subsequent generator invoked from its studwork/
+# checkout reads CORE/.cache. Seed BOTH, including when --no-install skips every download.
+mkdir -p .cache studwork/.cache
+for f in "$CORE_ROOT"/.cache/globalTypes-*.d.luau; do
+	[ -s "$f" ] || continue
+	cp "$f" .cache/
+	cp "$f" studwork/.cache/
+done
+TARGET_LSP="$(sed -n 's/^LUAU_LSP_TAG="\([^"]*\)"$/\1/p' studwork/tools/typecheck)"
+[ -n "$TARGET_LSP" ] || die "could not read the target's type-definition version"
+TARGET_DEFS="globalTypes-$TARGET_LSP.d.luau"
+if [ -n "$P_TYPE_DEFS" ]; then
+	cp "$P_TYPE_DEFS" ".cache/$TARGET_DEFS"
+	cp "$P_TYPE_DEFS" "studwork/.cache/$TARGET_DEFS"
+fi
+if [ -s ".cache/$TARGET_DEFS" ]; then
+	echo "== offline type definitions: $TARGET_DEFS copied to project and studwork/.cache"
+else
+	echo "note: offline type definitions unavailable ($TARGET_DEFS); use --type-defs <cached-file> or tools/typecheck without --offline once"
 fi
 
 echo "== first commit (through .githooks/pre-commit: lint + tests)"

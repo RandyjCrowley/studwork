@@ -84,7 +84,7 @@ local Config = {
 		-- @end
 		-- Override points (docs/framework/override-levels.md level 3). Uncomment to use.
 		-- The HUD (docs/framework/theme.md#hud): nil / "default" = the default slot layout.
-		-- hud = false, -- no HUD at all (toasts and screens still work)
+		-- hud = false, -- mounts no HUD or automatic ToastHost; separately opened screens still work
 		-- hud = script.Parent.MyHud, -- src/shared/MyHud.luau: a ModuleScript returning a React component
 		-- hud = {
 		-- 	layout = "default", -- or false, or a component / ModuleScript as above

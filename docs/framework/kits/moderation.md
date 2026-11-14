@@ -1221,6 +1221,13 @@ platform-integrated chat; the panel's feel on a phone. These go on the live chec
 
 ## v1.9.0 shared reads and framework console
 
+Use `h:consoleAs(p, "mygame inspect")` to exercise the installed Admin policy with a real
+harness Player; `h:console(...)` has a trusted nil caller and cannot prove role gating.
+[Testing: Admin-gated console calls](../testing.md#test-admin-gated-console-calls-v190) includes
+a complete runnable custom-command spec: owner/admin allowed, helper/moderator denied even in
+Studio, unresolved live roles denied without a dispatch-time group lookup. It installs Admin,
+not a second authorizer; see [module-api §25.8](../module-api.md#258-public-lune-player-console-tests-added-in-190).
+
 The proposals in §24.6 are frozen in [module-api §25.5–§25.6](../module-api.md#255-read-only-durable-shared-reads-added-in-190).
 `ctx.data.shared.get` is a read, never an update returning old; failure is distinct from a
 missing key. Existing audit paging, caching and limits still matter.
