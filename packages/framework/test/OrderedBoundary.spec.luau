@@ -85,6 +85,33 @@ describe("ordered.topWithTies", function()
 		expect(#why).toBe(101)
 		expect(#f2.calls).toBe(3)
 	end)
+	it("refuses an ambiguously advanced cursor instead of skipping an unobserved page", function()
+		local index, advances = 1, 0
+		local pages = {
+			IsFinished = false,
+			GetCurrentPage = function()
+				return { { key = tostring(index), value = 1 } }
+			end,
+			AdvanceToNextPageAsync = function()
+				index += 1
+				advances += 1
+				error("ambiguous advance")
+			end,
+		}
+		local s = OrderedStore.new({
+			backend = function()
+				return {
+					pages = function()
+						return pages
+					end,
+				}
+			end,
+		}).forModule("M")("board")
+		local ok, why = s.topWithTies(1, "asc")
+		expect(ok).toBe(false)
+		expect(why).toBe("failed")
+		expect(advances).toBe(1)
+	end)
 	it("refuses repeated/mutated pages and forwards native adapter arguments exactly", function()
 		local seen
 		local ods = {

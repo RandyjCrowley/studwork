@@ -590,6 +590,17 @@ function Data.new(opts: any): any
 		return hit.view
 	end
 
+	-- Internal replication input, never exposed on ctx. Module sections are committed frozen
+	-- copy-on-write trees. Snapshot.copyShared still sanitizes/copies every changed wire subtree;
+	-- avoid first making an identical read-view copy only to copy it again for the wire.
+	function d.replicationSource(player: any): (any, any)
+		local record = records[player]
+		if record == nil then
+			return nil, nil
+		end
+		return record.root, record.versions
+	end
+
 	function d.frameworkField(player: any, field: string): any
 		local record = records[player]
 		if record == nil then

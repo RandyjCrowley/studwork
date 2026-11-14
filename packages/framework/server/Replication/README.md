@@ -36,11 +36,21 @@ String keys or dense arrays only (sparse/mixed numeric keys -> strings; charm-sy
 ## Tests
 `Snapshot.spec.luau` (copy isolation, sanitisation, build defaults/precedence, build opts), `SectionCache.spec.luau` (identity reuse, fresh copies on version/reference change, excluded sections, stub behaviour). Benchmark: `tools/bench [runs]` -> `tools/lune/bench/replication.luau`.
 
-## v1.9.0 performance acceptance (design; implementation pending)
+## v1.9.0 structural reuse
 
-Profile before changing identity caches. Preserve exactly the current client state, including
-nil removals, per-player overrides, loaded transitions and full resubscribe snapshots. Reuse
-unchanged merged extra/framework wrappers and subtree copies; a changed sibling must never
-mutate a previously sent snapshot. Record the complete before/after tools/bench variant table;
-KITS-QUESTS must reach at most 1.13 ms/tick and KITS-ALL must not regress against its measured
-v1.8.0 control. No timing result is asserted by this documentation change.
+Data-only commits retain the module's merged `extra` table. Framework overrides are merged only
+when their own versions change, independently of module data. Module maps and root snapshots use
+copy-on-write: private-only data changes can keep the entire previous replicated snapshot.
+Nil removal still falls back to the shared value; resubscribing still requests a full init.
+
+The internal Data replication source supplies committed copy-on-write trees and versions in one
+lookup. `Snapshot.copyCommitted` validates wire safety and borrows only immutable safe subtrees;
+mutable or unsafe descendants are detached/sanitized. It does not change the public read-view
+API or the existing `Snapshot.copy`/`copyShared` contracts. Reloaded roots invalidate caches even
+if their new section counters equal the old counters.
+
+`ReplicationStructural.spec.luau` and `CommittedSnapshot.spec.luau` add identity, isolation,
+transition and sanitizer-parity regressions; the original replication specs remain unchanged.
+The release performance gate still requires complete before/after `tools/bench` variant tables,
+KITS-QUESTS at most 1.13 ms/tick and no KITS-ALL regression against its measured control.
+Functional identity tests are not a timing-gate pass.

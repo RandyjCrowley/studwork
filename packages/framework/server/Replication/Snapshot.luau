@@ -149,6 +149,62 @@ function Snapshot.copyShared(view: any, prevView: any, prevCopy: any): any
 	return copySharedValue(view, 1, prevView, prevCopy)
 end
 
+-- A committed section is already immutable. Validate the wire representation, cloning lazily
+-- only when a key/value actually needs sanitization. Mutable descendants are still copied;
+-- even a shallow-frozen caller table can never expose a mutable wire subtree through this path.
+local function copyCommittedValue(value: any, depth: number, previous: any, previousCopy: any): any
+	local kind = type(value)
+	if kind == "number" then
+		return if isFinite(value) then value else 0
+	end
+	if kind == "string" or kind == "boolean" then
+		return value
+	end
+	if kind ~= "table" or depth > MAX_DEPTH then
+		return nil
+	end
+	if not table.isfrozen(value) or getmetatable(value) ~= nil then
+		return copyValue(value, depth)
+	end
+	if value == previous and previousCopy ~= nil then
+		return previousCopy
+	end
+	local dense = isDenseArray(value)
+	local output: any = value
+	local owned = false
+	for key, item in value do
+		local keyType = type(key)
+		local wireKey: any = if keyType == "string"
+			then key
+			elseif keyType == "number" and isFinite(key) then (if dense then key else tostring(key))
+			else nil
+		local copied = copyCommittedValue(
+			item,
+			depth + 1,
+			if type(previous) == "table" then previous[key] else nil,
+			if type(previousCopy) == "table" then previousCopy[wireKey or key] else nil
+		)
+		-- A hole in a dense array must use the original string-key fallback semantics.
+		if dense and copied == nil then
+			return copyValue(value, depth)
+		end
+		if wireKey ~= key or copied ~= item or wireKey == nil then
+			if not owned then
+				output = table.clone(value)
+				owned = true
+			end
+			output[key] = nil
+		end
+		if owned and wireKey ~= nil then
+			output[wireKey] = copied
+		end
+	end
+	return output
+end
+function Snapshot.copyCommitted(value: any, previous: any?, previousCopy: any?): any
+	return copyCommittedValue(value, 1, previous, previousCopy)
+end
+
 local function bool(value: any, default: boolean): boolean
 	if type(value) == "boolean" then
 		return value

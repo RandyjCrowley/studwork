@@ -336,11 +336,22 @@ function OrderedStore.new(opts: any): any
 						return true, rows
 					end
 					local advanced, err = run("top", false, function()
+						-- A failed advancement may have moved the cursor. Retrying that blindly
+						-- would skip a whole page and falsely certify a complete boundary.
+						local current = pages:GetCurrentPage()
+						if #current ~= #page then
+							return false
+						end
+						for i, row in current do
+							if row.key ~= page[i].key or row.value ~= page[i].value then
+								return false
+							end
+						end
 						pages:AdvanceToNextPageAsync()
 						return true
 					end)
-					if not advanced then
-						return false, err
+					if not advanced or err ~= true then
+						return false, if advanced then "failed" else err
 					end
 				end
 			end
