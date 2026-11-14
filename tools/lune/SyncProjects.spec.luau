@@ -44,6 +44,73 @@ local OLD = [[
 ]]
 
 describe("SyncProjects", function()
+	it("removes only deleted conventional clients across all three layouts, twice identically", function()
+		for _, layout in
+			{
+				{ "examples/demo/default.project.json", "" },
+				{ "games/demo/default.project.json", "roblox-core/" },
+				{ "default.project.json", "studwork/" },
+			}
+		do
+			local entries = table.clone(ENTRIES)
+			entries[1] = table.clone(ENTRIES[1])
+			entries[1].client = nil
+			for i, original in entries do
+				local e = table.clone(original)
+				for _, k in { "dir", "module", "server" } do
+					e[k] = layout[2] .. e[k]
+				end
+				entries[i] = e
+			end
+			local function holder(folder, client)
+				return {
+					module = { ["$path"] = folder .. "/module.luau" },
+					client = {
+						["$path"] = client or folder .. "/client",
+						Custom = { ["$className"] = "Folder" },
+					},
+					Other = { ["$className"] = "Folder" },
+				}
+			end
+			local dir = string.match(layout[1], "^(.*)/[^/]+$") or "."
+			local text = SyncProjects.encode(SyncProjects.toOrdered({
+				tree = {
+					ReplicatedStorage = {
+						GameModule = holder("modules/demo"),
+						Modules = {
+							Local = holder("modules/local"),
+							Kept = holder("modules/kept"),
+							Custom = holder("modules/custom", "custom/client"),
+							Economy = holder(SyncProjects.relative(dir, entries[1].dir)),
+							Board = holder(SyncProjects.relative(dir, entries[3].dir)),
+						},
+					},
+				},
+			}))
+			local opts = {
+				isDir = function(path)
+					return string.match(path, "modules/kept/client$") ~= nil
+				end,
+			}
+			local out = SyncProjects.sync(layout[1], text, entries, opts)
+			local rs = SyncProjects.decode(out).vals.tree.vals.ReplicatedStorage
+			for _, h in
+				{
+					rs.vals.GameModule,
+					rs.vals.Modules.vals.Local,
+					rs.vals.Modules.vals.Economy,
+					rs.vals.Modules.vals.Board,
+				}
+			do
+				expect(h.vals.client.vals["$path"]).toBeNil()
+				expect(h.vals.client.vals.Custom).never.toBeNil()
+				expect(h.vals.Other).never.toBeNil()
+			end
+			expect(rs.vals.Modules.vals.Custom.vals.client.vals["$path"]).toBe("custom/client")
+			expect(rs.vals.Modules.vals.Kept.vals.client.vals["$path"]).toBe("modules/kept/client")
+			expect(SyncProjects.sync(layout[1], out, entries, opts)).toBe(out)
+		end
+	end)
 	it("round-trips ordered JSON", function()
 		local text = '{\n  "b": 1,\n  "a": [\n    "x",\n    true\n  ],\n  "c": {}\n}\n'
 		expect(SyncProjects.encode(SyncProjects.decode(text))).toBe(text)

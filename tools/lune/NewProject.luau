@@ -26,7 +26,7 @@ local NewProject = {}
 
 NewProject.DEFAULT_URL = "https://github.com/RandyjCrowley/studwork.git"
 NewProject.USAGE = "usage: tools/new-project <path> [--name <gameId>] [--modules A,B,C] [--url <studwork-url>]"
-	.. " [--tag vX.Y.Z] [--no-install] [--author-name <name>] [--author-email <email>]"
+	.. " [--tag vX.Y.Z | --ref <branch|commit>] [--no-install] [--author-name <name>] [--author-email <email>]"
 
 -- `--help` / `-h` (anywhere in the arguments): the full usage, printed on stdout with exit 0
 NewProject.HELP = NewProject.USAGE
@@ -41,6 +41,7 @@ the repo root is the game, StudWork is the git submodule studwork/ pinned at a r
   --modules A,B,C        the kit modules to scaffold (required dependencies are added); default: all
   --url <studwork-url>   where to clone StudWork from (default: the public repo; a local path works)
   --tag vX.Y.Z           the StudWork release to pin (default: this checkout's version)
+  --ref <branch|commit>  development pin at an exact detached commit; later lint/publish refuse it
   --no-install           skip rokit/wally: copy this checkout's packages (offline, tests)
   --author-name <name>   the project's repo-local git identity (default: $STUDWORK_AUTHOR_NAME, else
   --author-email <email> this checkout's own repo-local identity, else git's global one)
@@ -64,6 +65,7 @@ export type Opts = {
 	modules: { string }?,
 	url: string,
 	tag: string?,
+	ref: string?,
 	install: boolean,
 	authorName: string?,
 	authorEmail: string?,
@@ -97,6 +99,7 @@ local VALUE_OPTIONS = {
 	["--modules"] = "modules",
 	["--url"] = "url",
 	["--tag"] = "tag",
+	["--ref"] = "ref",
 	["--author-name"] = "authorName",
 	["--author-email"] = "authorEmail",
 }
@@ -111,6 +114,9 @@ function NewProject.parseArgs(args: { string }, validName: (string) -> boolean):
 		local key, inline = string.match(a, "^(%-%-[%w%-]+)=(.*)$")
 		local option = key or a
 		if option == "--no-install" and key == nil then
+			if not install then
+				return nil, "--no-install given twice"
+			end
 			install = false
 		elseif VALUE_OPTIONS[option] then
 			local value = inline
@@ -133,6 +139,29 @@ function NewProject.parseArgs(args: { string }, validName: (string) -> boolean):
 			return nil, "unexpected argument " .. a .. "\n" .. NewProject.USAGE
 		end
 		i += 1
+	end
+	for key, value in values do
+		if string.find(value, "%c") then
+			return nil, key .. " contains a control character"
+		end
+	end
+	if values.tag and values.ref then
+		return nil, "--tag and --ref are mutually exclusive"
+	end
+	if
+		values.ref
+		and (
+			not string.match(values.ref, "^[%w_][%w_./%-]*$")
+			or string.find(values.ref, "..", 1, true)
+			or string.find(values.ref, "//", 1, true)
+			or string.sub(values.ref, -1) == "/"
+			or string.sub(values.ref, -1) == "."
+		)
+	then
+		return nil, "--ref must be a literal branch name or full commit SHA (not a revision expression)"
+	end
+	if path and (string.find(path, "%c") or string.sub(path, 1, 1) == "-") then
+		return nil, "invalid project path"
 	end
 	if path == nil or path == "" then
 		return nil, NewProject.USAGE
@@ -168,6 +197,7 @@ function NewProject.parseArgs(args: { string }, validName: (string) -> boolean):
 		modules = modules,
 		url = values.url or NewProject.DEFAULT_URL,
 		tag = values.tag,
+		ref = values.ref,
 		install = install,
 		authorName = values.authorName,
 		authorEmail = values.authorEmail,

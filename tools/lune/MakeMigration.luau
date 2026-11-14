@@ -286,6 +286,14 @@ function MakeMigration.evaluate(fs: any, luau: any, dir: string): (any?, string?
 	return def, nil
 end
 
+-- Reuse the same module-local evaluator as versions; unresolved engine stubs are not keys.
+function MakeMigration.resolveKey(fs: any, luau: any, dir: string): string?
+	local def = MakeMigration.evaluate(fs, luau, dir)
+	local data = def and rawget(def, "data")
+	local key = type(data) == "table" and getmetatable(data) == nil and rawget(data, "key")
+	return if type(key) == "string" and key ~= "" then key else nil
+end
+
 local function versionOf(def: any): (number?, string?)
 	local data = def.data
 	if type(data) ~= "table" or getmetatable(data) ~= nil then

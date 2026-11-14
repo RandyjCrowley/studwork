@@ -75,7 +75,15 @@ if game then
 end
 dir = string.gsub(dir, "/+$", "")
 
-local files, err = MakeGen.writeModule(fs, name, dir, { net = withNet })
+local versionPath = Roots.core("packages/framework/shared/init.luau")
+local okVersion, versionSource = pcall(fs.readFile, versionPath)
+local version = okVersion
+	and string.match("\n" .. versionSource, '\n%s*StudWork%.VERSION%s*=%s*"(%d+%.%d+%.%d+)"')
+if not version then
+	print("error: cannot read framework version from " .. versionPath)
+	process.exit(1)
+end
+local files, err = MakeGen.writeModule(fs, name, dir, { net = withNet, version = version })
 if files == nil then
 	print("error: " .. tostring(err))
 	process.exit(1)

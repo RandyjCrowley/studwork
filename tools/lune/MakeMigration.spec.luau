@@ -129,6 +129,31 @@ local function project(path: string): any
 end
 
 describe("MakeMigration: reading data.version", function()
+	it("resolves a sibling data key and leaves unavailable engine expressions unknown", function()
+		withScratch("key", function(root)
+			writeGame(root, "my-game")
+			local dir = root .. "/modules/my-game"
+			local source = fs.readFile(dir .. "/module.luau")
+			expect(MakeMigration.resolveKey(fs, luau, dir)).toBeNil()
+			write(dir .. "/module.luau", (string.gsub(source, "key = GameConfig.gameId", "key = Save.KEY")))
+			write(
+				dir .. "/shared/Save.luau",
+				(string.gsub(SAVE, "Save.VERSION = 2", 'Save.VERSION = 2\nSave.KEY = "saved-section"'))
+			)
+			expect(MakeMigration.resolveKey(fs, luau, dir)).toBe("saved-section")
+			local code, out = run(
+				root,
+				"../..",
+				{ "STUDWORK_CORE_DIR=../..", "STUDWORK_LAYOUT=single-game" },
+				{ "MyGame" }
+			)
+			expect(out).toContain("created")
+			expect(code).toBe(0)
+			expect(fs.readFile(dir .. "/migrations/003_migration.luau")).toContain(
+				"save section 'saved-section'"
+			)
+		end)
+	end)
 	it("parses --from: positive integers only", function()
 		expect(MakeMigration.parseFrom("3")).toBe(3)
 		for _, bad in { "0", "-1", "2.5", "x", "" } do
@@ -294,12 +319,17 @@ describe("tools/make-migration end to end", function()
 		withScratch("single", function(root)
 			writeGame(root, "my-game")
 			local env = { "STUDWORK_CORE_DIR=../..", "STUDWORK_LAYOUT=single-game" }
+			local untouched = "local  x=  1\nreturn x\n"
+			write(root .. "/modules/my-game/server/Net.luau", untouched)
+			write(root .. "/modules/my-game/client/Net.luau", untouched)
 			-- the game module by name: version read through Save, Save.VERSION bumped, GameModule mapped
 			local code, out = run(root, "../..", env, { "MyGame", "--name", "add gems" })
 			expect(out).toContain(
 				"created ./modules/my-game/migrations/003_add_gems.luau (data.version 2 -> 3)"
 			)
 			expect(code).toBe(0)
+			expect(fs.readFile(root .. "/modules/my-game/server/Net.luau")).toBe(untouched)
+			expect(fs.readFile(root .. "/modules/my-game/client/Net.luau")).toBe(untouched)
 			expect(fs.readFile(root .. "/modules/my-game/shared/Save.luau")).toContain("Save.VERSION = 3\n")
 			local def = fs.readFile(root .. "/modules/my-game/module.luau")
 			expect(def).toContain("version = Save.VERSION,\n\t\tmigrations = script.Parent.migrations,")

@@ -19,6 +19,7 @@
 # Exit 1 if any step fails. --keep leaves the temp folder for inspection.
 source "$(dirname "$0")/_common.sh"
 help_if_asked "$0" "$@"
+clear_git_repo_env
 
 is_games_repo && die "run tools/test-adopt in the StudWork repo itself"
 KEEP=0

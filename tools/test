@@ -24,6 +24,10 @@ fi
 
 if [ $# -eq 0 ] && ! is_games_repo; then
 	lune_tool testkit/run
+	echo "== tools/test-tools-layout"
+	python3 "$CORE_ROOT/tools/test-tools-layout.py"
+	echo "== tools/test-project-ref"
+	python3 "$CORE_ROOT/tools/test-project-ref.py"
 	echo "== tools/test-games-repo"
 	"$CORE_ROOT/tools/test-games-repo"
 	# v1.5.0: the single-game project mode end to end (docs/framework/single-game-project.md)
