@@ -148,8 +148,11 @@ local Balance = {
 	},
 	-- TextFilter has no required config (defaults: maxLength 40, trim, 20 filter calls a minute)
 	TextFilter = {},
-	-- v1.8.0 kits (docs/framework/kits/). Carry, Movement, Settings, Admin, Moderation and Reports run
-	-- at their defaults (staff: ServerConfig.Admin).
+	-- Sandbox-only authority demo: staff is not root console authority. Explicit server users
+	-- still override this Studio fallback; live staff comes only from ServerConfig.Admin.
+	Admin = { studioRole = "helper" },
+	-- v1.8.0 kits (docs/framework/kits/). Carry, Movement, Settings, Moderation and Reports run
+	-- at their defaults.
 	Quests = {
 		daily = { count = 3, rerollsPerSlot = 1 },
 		quests = {
