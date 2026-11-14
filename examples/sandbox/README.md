@@ -41,9 +41,12 @@ Four labelled proximity prompts stand beside spawn:
 - **Start timed run**, then **Finish timed run** submits a server-measured centisecond duration
   to the ascending `fastestRun` board. Open it from Actions → Modal hold / run board → Centisecond
   run board, or choose its tab in Leaderboards. Prompt handlers validate server-side proximity;
-  clients supply neither the duration nor a target user id. The board config opts into earliest
-  ties; complete server earliest integration must be verified against the corresponding kit build,
-  not inferred from centisecond rendering.
+  clients supply neither the duration nor a target user id. The board opts into earliest ties:
+  equal values use the recorded server achievement timestamp, then numeric user id when the
+  timestamps match. Centisecond **values** do not imply centisecond achievement timestamps.
+  `Leaderboards/client/EarliestIntegration.spec.luau` exercises real submissions through the
+  server cache, replication, actual client State readers and centisecond plan for all-time,
+  daily and weekly boards, including reverse-user-id ties, cached late joins/rejoins and pinned self.
 
 The starting Pebble uses an asymmetric arrow model. Each plot's amber first slot has
 `DisplayYaw=180`; other slots use the zero-degree default, so subsequent arrow copies make the
@@ -52,7 +55,29 @@ partial size/distance overrides).
 
 For a server-driven hold without walking: `sandbox toastdemo <userId>` starts the same sequence
 through an admin-only public command. No client grants, new remotes or real service calls are
-added by these controls. The Admin kit's normal Studio role can still authorize the authority
-probe; to demonstrate helper denial use an explicit sandbox-only `config.Admin.studioRole="helper"`
-override once testing the installed generic authorizer. Offline checks establish the legacy live
-nonadmin route; they do not establish that role-hook continuation or native Device Emulator fit.
+added by these controls.
+
+### Nonadmin authority demonstration
+
+`src/shared/Config/Balance.luau` explicitly overrides the kit's Studio owner fallback with
+`Admin = { studioRole = "helper" }`. With no entry in `ServerConfig.Admin.users`, a Studio
+player is therefore staff but **not** a root console administrator. Use **Probe console authority**
+to see `Console authority: no_permission` from the real Player check. The installed Admin kit's
+cached `framework.console` permission controls public `ctx.framework.isAdmin` and the existing
+Player console dispatcher; the sandbox registers no second authorizer. Helper/moderator and
+unresolved live role facts deny even when a legacy admin allow-list would allow them.
+
+For allowed evidence, explicitly map the test user's numeric id to `"owner"` or `"admin"` in
+server-only `ServerConfig.Admin.users`; that mapping overrides the Studio fallback. Remove the
+entry afterward to return to the helper demonstration. Do not use a trusted nil-caller engine
+console result as Player-dispatch evidence. No permission is granted to all helpers just to
+make this demo pass. Live servers do not use `studioRole`; an unlisted live player remains nonstaff.
+
+`src/shared/AuthorityIntegration.spec.luau` boots the real sandbox modules (world-only Plot is
+covered by the boot sim), installed Admin consumer, public isAdmin probe and non-nil userdata
+Player dispatcher: owner/admin allow; helper/moderator/nonstaff/unresolved deny. A harness-only
+additional role explicitly grants `framework.console` and runs read-only probe/list/dump commands
+without changing currency; that permission is broad console authority, not a read-only sandbox.
+The production proximity callback is also exercised with scripted engine prompt/character inputs
+and native vectors, checking real framework denial/allow feedback and rejecting a distant Player.
+These offline checks are not Studio rendering, native Device Emulator or live-service evidence.

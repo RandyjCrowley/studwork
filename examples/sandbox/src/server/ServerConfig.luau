@@ -5,9 +5,9 @@
 ]]
 
 local ServerConfig = {
-	admins = {} :: { number }, -- Roblox user ids allowed to trigger events live; in Studio every player counts
+	admins = {} :: { number }, -- legacy event allow-list; installed Admin console policy takes precedence
 	-- Staff (moderation kit, docs/framework/kits/moderation.md). Live: nobody is staff unless listed;
-	-- in Studio the Admin kit's studioRole applies.
+	-- Studio defaults to the sandbox's helper override (Balance.luau); explicit users below win.
 	Admin = {
 		users = {} :: { [number]: string }, -- [userId] = "owner" | "admin" | "moderator" | "helper"
 		groups = {} :: { any }, -- { { groupId = 0, roles = { { roleId = 0, role = "moderator" } } } }
