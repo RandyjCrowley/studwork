@@ -26,9 +26,10 @@
 	    memory quota is not retried: (false, "memory_full");
 	  - memory: `set` charges the item's full size (key + value + sort key + 32 bytes), `update`
 	    the growth over the old value its fn saw (each re-run gives back the previous try's
-	    charge), `remove` gives back what this server charged for the key. Over the module's share
-	    -> (false, "memory_budget"), Roblox isn't called (an `update` cancels its write). A write
-	    that fails gives its charge back.
+	    charge), `remove` gives back what this server charged for the key. Confirmed updates
+	    retime retained bytes, and exact local expiry releases them through hourly census deltas.
+	    Over the module's share -> (false, "memory_budget"), Roblox isn't called (an `update`
+	    cancels its write). A write that fails gives its growth charge back.
 ]]
 
 local SortedMapStore = {}
@@ -148,6 +149,7 @@ function SortedMapStore.new(opts: any): any
 	local now: () -> number = opts.now or (if budget ~= nil and budget.now then budget.now else os.time)
 	local lastWarn: { [string]: number } = {}
 	local chargesByStore: { [string]: { [string]: { any }? } } = {}
+	local revisionsByStore: { [string]: { [string]: any } } = {}
 	local self: any = {}
 
 	function self.forModule(moduleName: string, assertUsable: (() -> ())?, ticket: any?): (string) -> any
@@ -170,6 +172,8 @@ function SortedMapStore.new(opts: any): any
 			-- ctx.data.sortedMap call), so a remove through any handle gives back the charge
 			local charges: { [string]: { any }? } = chargesByStore[storeName] or {}
 			chargesByStore[storeName] = charges
+			local revisions = revisionsByStore[storeName] or {}
+			revisionsByStore[storeName] = revisions
 
 			local function checkKey(what: string, key: any)
 				if assertUsable then
@@ -261,17 +265,19 @@ function SortedMapStore.new(opts: any): any
 				local t = now()
 				local out = {}
 				for _, c in list do
-					if c.expiresAt > t then
+					if c.expiresAt > t and c.bytes > 0 then
 						table.insert(out, c)
 					end
 				end
 				charges[key] = if #out > 0 then out else nil
 				return out
 			end
-			local function track(key: string, bytes: number, expiresAt: number)
+			local function track(key: string, bytes: number, expiresAt: number): any
 				local list = liveCharges(key)
-				table.insert(list, { bytes = bytes, expiresAt = expiresAt })
+				local c = { bytes = bytes, expiresAt = expiresAt }
+				table.insert(list, c)
 				charges[key] = list
+				return c
 			end
 			local function giveBack(key: string, upTo: number?)
 				if budget == nil then
@@ -291,6 +297,24 @@ function SortedMapStore.new(opts: any): any
 					end
 				end
 				charges[key] = if #list > 0 then list else nil
+			end
+
+			local function trim(key: string, size: number)
+				local attributed = 0
+				for _, c in liveCharges(key) do
+					attributed += c.bytes
+				end
+				giveBack(key, math.max(0, attributed - size))
+			end
+
+			local function retime(key: string, expiresAt: number, extendOnly: boolean)
+				for _, c in liveCharges(key) do
+					local at = if extendOnly then math.max(c.expiresAt, expiresAt) else expiresAt
+					if budget ~= nil and budget.retimeMemory ~= nil then
+						budget.retimeMemory(moduleName, c.bytes, c.expiresAt, at)
+						c.expiresAt = at
+					end
+				end
 			end
 
 			local api = {}
@@ -323,6 +347,8 @@ function SortedMapStore.new(opts: any): any
 				if budget ~= nil and not budget.chargeMemory(moduleName, size, expiresAt) then
 					return false, "memory_budget"
 				end
+				-- Invalidate an older update acknowledgement before the yielding backend call.
+				revisions[key] = nil
 				local ok, result = run("set", SortedMapStore.UNITS.set, function()
 					store().set(key, value, expirySeconds, sortKey)
 					return nil
@@ -346,19 +372,24 @@ function SortedMapStore.new(opts: any): any
 				checkExpiry("update", expirySeconds)
 				assert(type(fn) == "function", `{moduleName}: sortedMap.update: fn must be a function`)
 				local expiresAt = now() + expirySeconds
-				local charged = 0
-				local shrink = 0
+				local receipt: any = nil
+				local revision: any = nil
+				local writtenSize = 0
 				local refused = false
 				local callerError: string? = nil
 				local function release()
-					if charged > 0 and budget ~= nil then
-						budget.releaseMemory(moduleName, charged, expiresAt)
+					-- A later transform may have adopted this charge after observing our commit.
+					if receipt ~= nil and receipt.owner == revision then
+						if budget ~= nil then
+							budget.releaseMemory(moduleName, receipt.bytes, receipt.expiresAt)
+						end
+						receipt.bytes = 0
 					end
-					charged = 0
+					receipt = nil
 				end
 				local function wrapped(old: any, oldSortKey: any): (any, any)
-					release() -- a re-run gives back the previous try's charge
-					refused, shrink = false, 0
+					release() -- a re-run gives back only this attempt's unadopted growth
+					refused, writtenSize = false, 0
 					local okFn, new, newSortKey = pcall(fn, old, oldSortKey)
 					if not okFn then
 						callerError = `fn raised: {tostring(new)}`
@@ -374,16 +405,26 @@ function SortedMapStore.new(opts: any): any
 					end
 					local newSize = SortedMapStore.itemSize(key, new, newSortKey)
 					local oldSize = if old ~= nil then SortedMapStore.itemSize(key, old, oldSortKey) else 0
+					-- Observing the committed old value also confirms an earlier shrink whose
+					-- acknowledgement may still be suspended. Never retain more attribution than it.
+					trim(key, oldSize)
+					writtenSize = newSize
+					expiresAt = now() + expirySeconds
 					local growth = newSize - oldSize
 					if growth > 0 and budget ~= nil then
 						if not budget.chargeMemory(moduleName, growth, expiresAt) then
 							refused = true
 							return nil, nil
 						end
-						charged = growth
-					elseif growth < 0 then
-						shrink = -growth
+						receipt = track(key, growth, expiresAt)
 					end
+					revision = {}
+					revisions[key] = revision
+					for _, c in liveCharges(key) do
+						c.owner = revision
+					end
+					-- Extend conservatively before yielding; shorten only after acknowledgement.
+					retime(key, expiresAt, true)
 					return new, newSortKey
 				end
 				local ok, result = run("update", SortedMapStore.UNITS.update, function()
@@ -400,10 +441,10 @@ function SortedMapStore.new(opts: any): any
 					release()
 					return false, result
 				end
-				if charged > 0 then
-					track(key, charged, expiresAt)
-				elseif shrink > 0 then
-					giveBack(key, shrink)
+				if result ~= nil and revision ~= nil and revisions[key] == revision then
+					trim(key, writtenSize)
+					retime(key, expiresAt, false)
+					revisions[key] = nil
 				end
 				return true, result
 			end

@@ -12,6 +12,17 @@ local function run(world, server, fn, ...)
 	return table.unpack(h.results, 1, h.results.n)
 end
 describe("provider additions on real sim service adapters", function()
+	it("projects item renames into boot and copies the fixture map", function()
+		local world = F.world({ config = { itemRenames = { old = "gem" } } })
+		local server = F.server(world)
+		expect(server.runtime.gameConfigPublic.itemRenames).toEqual({ old = "gem" })
+		expect(table.isfrozen(server.runtime.gameConfigPublic.itemRenames)).toBe(true)
+		local projected = server:_fixtureConfig()
+		projected.itemRenames.old = "rock"
+		expect(server.config.itemRenames.old).toBe("gem")
+		expect(#world:errors()).toBe(0)
+	end)
+
 	it("shared read observes another server without writing and retries GetAsync failures", function()
 		local world = F.world()
 		local a, b = F.server(world), F.server(world)
