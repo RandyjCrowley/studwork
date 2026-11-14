@@ -18,6 +18,14 @@ There are no open Critical or High issues.
 
 ## Medium
 
+### O46. Achievement-time leaderboard tie-breaking is deferred
+
+- **Where:** Leaderboards board configuration on all-time, daily and weekly boards.
+- **Impact:** `tieBreak = "earliest"` fails boot; achievement-time ordering and migration to it
+  are not supported.
+- **Workaround:** omit `tieBreak` or use `"userId"` for numeric userId ordering. Centisecond
+  value formatting remains available independently.
+
 ### R3. An unsent gift waits for its sender
 - **Where:** `packages/kits/social/Mail/server/Outbox.luau`.
 - **What fails:** a gift is written to the sender's outbox and saved before it is sent. If the server

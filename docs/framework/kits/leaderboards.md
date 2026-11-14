@@ -259,16 +259,15 @@ board's look on devices. Live checklist: [manual-qa.md](../../manual-qa.md), "Ne
 
 ## v1.9.0 precision and ties
 
-Board config gains `tieBreak = "userId" | "earliest"` (default userId); the module gains
-`tieScanLimit = 1000` (100..10000). See [module-api §25.2](../module-api.md#252-leaderboards-and-complete-boundary-ties-added-in-190)
-for achievement-time semantics, legacy untimed rows, durable all-time metadata, conflict
-handling and the complete-boundary scan. `earliest` costs extra metadata reads/writes and may
-retain a stale cache when a large tie exceeds the cap; it never silently publishes the wrong
-boundary subset. Equal values must survive cutToTop. All-time `max` keeps the **better value
-for order**: smaller on asc, larger on desc. It is not unconditionally math.max.
+Among fetched rows, equal values use ascending numeric userId; omit `tieBreak` or explicitly
+set `"userId"`. A tie crossing the fetch cutoff is not guaranteed to include the lowest userIds.
+`tieBreak = "earliest"` is deferred and fails boot for all-time, daily and weekly boards.
+`tieScanLimit` is an inert compatibility field. No achievement-time migration is supported.
+See [module-api §25.2](../module-api.md#252-leaderboards-and-complete-boundary-ties-added-in-190).
+All-time `max` keeps the **better value for order**: smaller on asc, larger on desc.
 
 `UI.Leaderboard`, `LeaderboardFormat.value` and existing client screen/surface format options
-gain `"centiseconds"`: 4523 displays `0:45.23`, 6000 displays `1:00.00`, 360000 displays
+support `"centiseconds"`: 4523 displays `0:45.23`, 6000 displays `1:00.00`, 360000 displays
 `60:00.00`. A complete [public Lune replication-to-presentation recipe](../testing.md#replicated-leaderboard-presentation-in-lune-v190)
 uses server `submit`, `h:state(player)`, the mapped client part's `.api.read` (the table exported
 as `StudWork.use(Leaderboards).read`) and `require(ReplicatedStorage.UI.LeaderboardFormat)`.
@@ -276,33 +275,3 @@ as `StudWork.use(Leaderboards).read`) and `require(ReplicatedStorage.UI.Leaderbo
 `pinned` self row; it and `.value(value, format)` are pure and need neither React nor Studio.
 This verifies presentation data, not rendered pixels. Keep stored values in centiseconds without
 packing time into low digits. Public rows and the client's state readers stay unchanged.
-Ties are ordered by recorded server time,
-then userId. The live clock is integer Unix seconds: different finishes in the same second
-use userId, not centisecond chronology. Unequal skewed clocks sort by their recorded values
-and can reverse real chronology; skew does not automatically trigger the userId fallback.
-Revisions provide deterministic recorded ordering, not a causal cross-server sequencer.
-
-Equal independently timed max achievements or absolute monotone sum totals take the earlier
-associated time regardless of arrival order; equal local no-ops never sample a new time.
-If either equal result is legacy untimed, keep it untimed until a real winning value change.
-Set chooses the entire pair by revision; a genuine return to an old value has a new time.
-These same rules apply to periodic and all-time storage.
-
-Fresh all-time earliest `max`/`sum` boards atomically preserve better intervening numeric-only
-writes and fold strict improvements back untimed; equal canonical metadata stays authoritative.
-This provenance-gated import is not retroactive for existing unmarked canonical data. Drain/fence
-numeric-only writers before earliest `set` or adopting unmarked canonical boards, and do not mix
-older canonical writers that discard the marker. Cumulative `sum` totals merge by maximum,
-not addition across independent producers. Both submit and repair use this rule (§25.2).
-
-All-time repair is independently discoverable: before canonical/index writes, enroll the user
-in the kit's durable bounded-node radix directory (§25.2). Membership never expires or clears
-on completion; fair background/reader-driven sweeps revisit even clean users without another
-submit/login. This deliberately retains all-time membership and incurs ongoing shared reads
-and ordered index checks, rather than relying on an expiring dirty queue. Per-record and
-per-interval work are bounded, not total historical membership. Canonical-before-index crash
-and an old numeric write landing after newer completion both converge in healthy fair sweeps.
-Budget refusal retains progress/cache; no atomic cross-store snapshot or repair-time SLA is
-promised. First enrollment costs up to 16 shared updates; each repair slice caps all underlying
-attempts at 32 per refresh interval and existing budgets may stop it sooner. No generic
-framework scheduler or additional public enumeration API is introduced.

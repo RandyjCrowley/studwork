@@ -430,7 +430,7 @@ local read = require(RS.Modules.Leaderboards.client).api.read
 local Format = require(RS.UI.LeaderboardFormat)
 
 describe("server scores to client presentation", function()
-	it("preserves earliest ties and formats replicated centiseconds", function()
+	it("orders equal scores by userId and formats replicated centiseconds", function()
 		local h = StudWork.test.harness({
 			modules = { Leaderboards },
 			services = { UserService = StudWork.test.fakes.userService() },
@@ -443,7 +443,7 @@ describe("server scores to client presentation", function()
 							period = "allTime",
 							mode = "max",
 							order = "asc",
-							tieBreak = "earliest",
+							tieBreak = "userId",
 							topN = 2,
 						},
 					},
@@ -454,7 +454,7 @@ describe("server scores to client presentation", function()
 		local second = h:addPlayer({ userId = 1, name = "Later" })
 		local api = h:use(Leaderboards)
 		expect(api.submit(first, "sprint", 4523)).toBe(true)
-		h:tick(2) -- distinct server seconds: not the userId fallback for simultaneous finishes
+		h:tick(2) -- submit the higher userId first
 		expect(api.submit(second, "sprint", 4523)).toBe(true)
 		h:tick(4) -- flush pending scores and refresh the real in-memory store provider
 		expect(api.refresh("sprint")).toBe(true)
@@ -465,13 +465,13 @@ describe("server scores to client presentation", function()
 		local rows = read.rows(raw, "sprint")
 		expect(rows).toEqual(api.top("sprint").rows)
 		expect(#rows).toBe(2)
-		expect(rows[1].userId).toBe(99)
-		expect(rows[2].userId).toBe(1)
+		expect(rows[1].userId).toBe(1)
+		expect(rows[2].userId).toBe(99)
 		expect(rows[1].value).toBe(4523)
 		expect(rows[2].value).toBe(4523)
 		expect(read.entry(raw, "sprint").updatedAt).toBe(api.top("sprint").updatedAt)
 		local mine = read.mine(raw, "sprint")
-		expect(mine).toEqual({ value = 4523, rank = 1 })
+		expect(mine).toEqual({ value = 4523, rank = 2 })
 		local before = table.clone(rows)
 		local plan = Format.plan({
 			rows = rows,
@@ -481,13 +481,13 @@ describe("server scores to client presentation", function()
 			selfRank = mine.rank,
 		})
 		expect(Format.value(rows[1].value, "centiseconds")).toBe("0:45.23")
-		expect(plan.rows[1].userId).toBe(99)
-		expect(plan.rows[2].userId).toBe(1)
+		expect(plan.rows[1].userId).toBe(1)
+		expect(plan.rows[2].userId).toBe(99)
 		expect(plan.rows[1].rank).toBe(1)
 		expect(plan.rows[2].rank).toBe(2)
 		expect(plan.rows[1].value).toBe("0:45.23")
 		expect(plan.rows[2].value).toBe("0:45.23")
-		expect(plan.rows[1].isSelf).toBe(true)
+		expect(plan.rows[2].isSelf).toBe(true)
 		expect(plan.pinned).toBe(nil)
 		expect(read.rows(raw, "sprint")).toEqual(before)
 	end)

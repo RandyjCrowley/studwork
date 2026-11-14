@@ -507,7 +507,7 @@ Five new kits, each a set of normal modules with their own `config.<Name>` (modu
 The frozen [module-api §25](module-api.md#25-additions-in-v190-added-in-190-save-renames-precise-boards-configurable-presentation-and-generic-authorization)
 adds itemRenames and an optional data.beforeSanitize load hook, read-only shared.get,
 ordered.topWithTies, scoped memory-unit reservations, generic console authorization and
-isAdmin. It also defines the consuming kits' earliest ties, server MAX_LUCK, Plot facing/labels,
-centisecond format and modal-held HUD toast configuration. The providers and consuming kit changes are present. Nothing above
+isAdmin. It also defines server MAX_LUCK, Plot facing/labels, centisecond format and modal-held
+HUD toast configuration. Achievement-time ties are deferred; numeric userId ties remain. Nothing above
 is removed or renamed. Read the full failure, budget and crash-window semantics before using
 these APIs.

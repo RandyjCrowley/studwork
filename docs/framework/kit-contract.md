@@ -439,8 +439,8 @@ and `"Companions.open"`, and the screens `"Quests"`, `"Companions"`, `"Codes"`, 
 - Rarity: server API MAX_LUCK is the roll math's cap, currently 100.
 - Inventory/Mail: top-level itemRenames normalize existing copies/queued core_gift ids without
   changing uid or paid tags; only the owning kit writes its saved section.
-- Leaderboards: optional board tieBreak defaults userId; earliest persists achievement times
-  and scans complete boundary ties before publishing. Public replicated row shape is unchanged.
+- Leaderboards: ties use numeric userId; achievement-time ordering is deferred and fails boot.
+  Centisecond formatting is available; public replicated row shape is unchanged.
 - Plot: facingYaw config and slot DisplayYaw (local degrees); labels=false or a distance/size
   config. Decorators still precede sanitized bounds placement.
 - Admin: consumes the framework's generic authorizer hook, with framework.console permission

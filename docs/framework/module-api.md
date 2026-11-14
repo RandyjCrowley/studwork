@@ -1652,11 +1652,9 @@ end
 ### 25.2 Leaderboards and complete boundary ties (added in 1.9.0)
 
 ```lua
--- config.Leaderboards.boards[boardId], both fields optional:
-tieBreak = "earliest" -- "userId" (default) | "earliest"
--- config.Leaderboards, optional reliability cap:
-tieScanLimit = 1000   -- integer 100..10000; total candidate rows in one refresh
--- UI.Leaderboard props and the kit client's existing format options:
+-- Optional per-board setting; omitted and explicit "userId" are equivalent.
+tieBreak = "userId"
+-- UI.Leaderboard and the kit client's format options:
 format = "centiseconds" -- also retains "number" and "time"
 
 -- Additive method on ctx.data.ordered(name); existing top is unchanged:
@@ -1664,145 +1662,25 @@ store.topWithTies(count: number, order: "asc" | "desc", minValue: number?,
     maxValue: number?, maxRows: number?) -> (boolean, { { key: string, value: number } } | string)
 ```
 
+Among fetched leaderboard rows, equal values use ascending numeric userId, not achievement
+time. A tie crossing the fetch cutoff is not guaranteed to include the lowest userIds. The proposed
+`tieBreak = "earliest"` is deferred and fails boot on all-time, daily and weekly boards;
+other unsupported tie modes also fail boot. `tieScanLimit` remains an inert compatibility
+field, not a leaderboard scan control. No migration to achievement-time ordering is supported.
+
 `centiseconds` treats the value as integer hundredths of a second and displays `m:ss.cc`;
 minutes do not wrap at an hour. Finite fractions floor, negatives clamp to zero; non-finite
 values display `0:00.00`. It never scales or encodes stored board values. `time` is unchanged.
 
-For `earliest`, equal values order by ascending **server-recorded achievement time**, then
-numeric userId. Capture `at = ctx.now()` once when a submit/source observation changes the
-combined value; keep it in pending folds, the save and immutable retry jobs. Equal/no-op `max`
-submits retain the first time. `set`/`sum` retain it on a no-op and stamp a changed resulting
-value (including returning to a previously held value). Source boards measure observation,
-not an unknowable gameplay event. A retry, dirty flush or name change never re-stamps it.
-The live `ctx.now()` clock records integer Unix **seconds**; centisecond value formatting does
-not add sub-second achievement ordering. Equal recorded timestamps fall back to numeric userId,
-even for finishes at different instants within that second. Unequal skewed timestamps still
-sort by timestamp: skew is not detected and can reverse real chronology. This is deterministic
-ordering of recorded data, not a global sequencing service or a causality guarantee.
-
-Storage and compatibility:
-
-- Preserve numeric `values` and periodic `entry.value`; add optional achievement metadata,
-  do not replace old numbers with records. Legacy rows without a time sort after timed rows,
-  then by userId. Do not invent a historical time on load. A subsequent real value change
-  obtains a time. Public row shape stays `{rank, userId, name, value}`; timestamps stay server
-  side, never an extra client-supplied sort value.
-- Periodic maps atomically store `{v, n, at?, revision?}` with numeric sort key `v`. The
-  callback chooses value **and its associated time together**, preserving the winning value's
-  time. Snapshot jobs include period, value, time and revision; clear dirty only if all still
-  match. `max` combines by board order, `sum` writes absolute monotone totals, `set` rejects an
-  older revision. Never increment or regenerate time inside a retried callback.
-- For equal canonical `max` values, or equal absolute monotone `sum` totals, merge two
-  independently timed achievements using the earlier valid associated `at`, independent of
-  arrival order. An equal local no-op carries the already-known time (or nil), never a newly
-  sampled achievement. If **either** equal winner is legacy untimed, the result stays untimed:
-  a newly arriving equal timed job cannot manufacture history for the older unknown result.
-  Only a real winning value change replaces that unknown time. Keep a deterministic maximum
-  revision fence independently of choosing the minimum time; an older equal job may improve
-  time but may not lower that fence. For `set`, the greater revision wins the entire value/time
-  pair, including on equal values; same-revision retries must be identical, otherwise refuse.
-  A newer genuine change returning to an old value has its new time; a local equal `set` no-op
-  creates neither time nor revision. Apply these rules to periodic and all-time storage alike.
-- At most 100 all-time `earliest` boards may be configured (a boot error above that opt-in
-  cap); other existing board configurations are unchanged. This bounds each user metadata record.
-- All-time OrderedDataStore values remain plain integers. The module-owned durable shared
-  record `t/<userId>` with `boards[boardId] = {v, at?, revision}` is canonical; short keys fit
-  the module-prefixed 50-character limit even for a 24-character board id. Before **any**
-  canonical mutation or numeric write, durably enroll the user in the permanent discovery
-  directory below. Then atomically merge canonical value/time, and repair the numeric index
-  from the **returned winner**, never from the submitting job. Revisions compare immutable
-  `(observedAt, serverNonce, sequence)` tuples; sequence is monotone within a server, nonce
-  distinguishes servers, and retries reuse the tuple. This is deterministic recorded ordering,
-  not proof of causally latest cross-server `set` under skew. Seed missing metadata from a
-  known legacy ordered value on first mutation, preserving the better legacy `max`/`sum`
-  value without fabricating time. Failed reads are not missing data.
-  Fresh `max`/`sum` canonical boards record a rule-specific numeric-coexistence marker.
-  Submit and repair atomically merge the numeric index; a strictly better acknowledged
-  numeric winner is folded back untimed against the latest canonical pair. Equal/current
-  canonical metadata stays authoritative; sum combines cumulative totals by maximum, not
-  addition. Existing unmarked canonical boards are not retroactively opted in. Drain/fence
-  numeric-only writers before earliest `set` or adopting unmarked canonical data; older
-  canonical writers that discard the marker must not coexist. This is eventual convergence,
-  not a two-store atomic snapshot or independent-producer sum accumulation.
-- **Durable discovery, not a transient dirty list.** The kit owns an append-only decimal
-  radix directory in `ctx.data.shared`: root `r`, nodes `r/<prefix>`, each containing at most
-  ten digit edges. Encode each valid positive safe-integer userId as a zero-padded 16-digit
-  decimal string; prefixes have length 0..15, and a final edge identifies that user. Install
-  all 16 ancestor edges root-to-leaf with idempotent atomic updates **before** `t/<userId>`
-  can change. An acknowledged prior enrollment may be cached by that process. Uncertain
-  enrollment retries the same edges; no acknowledgement means no canonical/index write.
-  Partial enrollment after a crash is harmless and may lead to a missing canonical record.
-  No listing API, MessagingService delivery or player login is required to find these keys.
-  Never expire, remove or clear a directory edge as acknowledgement: all-time membership is
-  durable like the all-time row. There is no global member-count truncation or expiring queue
-  that silently loses repair ownership. Storage grows with distinct enrolled users (at most
-  16 bounded nodes per user); do not describe it as globally constant storage.
-- **Worker and race rules.** Only with configured all-time `earliest` boards, each enabled
-  server starts a kit-owned fair, resumable traversal
-  from the known root, also advanced by reader refreshes even on an empty server. Keep a
-  local DFS cursor and current user/board position; a new server starts at the root and can
-  discover every enrollment. Each repair slice attempts at most 32 underlying store attempts
-  per `refreshSeconds` interval, including failed attempts/retries; stop earlier at existing
-  shared/ordered budget refusal, retain the cursor, and back off. Account for an operation's
-  existing bounded internal retries before starting it; never start one that could exceed
-  the slice (conservatively debit its maximum attempts if exact attempt counts are hidden).
-  A missing child after partial enrollment is skipped for this pass; malformed directory
-  data is a diagnosed failure, never overwritten as empty or acknowledged as complete.
-  One full pass revisits **every** enrolled user, including apparently clean ones.
-  Read `t/<userId>` fresh, read its configured indexes, repair mismatches, and re-read canonical
-  after each index write. If value/time/revision changed, keep that board pending and retry
-  from the new winner. A mismatch found by top readers prioritizes repair but is not the only
-  discovery path. An unreadable directory/canonical record retains the cursor/cache, not an
-  empty success. Missing canonical data after partial enrollment is skipped for this pass,
-  not deregistered. Traversal repeats; a finite quiescent directory with healthy budgets and
-  a worker completing fair passes converges without any new submit/login. There is no fixed
-  repair-latency SLA during throttling, churn or continuing writes.
-- Dirty generations and process-local in-flight tokens are optimizations only. Enqueue before
-  mutation by enrollment, snapshot each repair job's generation/value/time/revision, and clear
-  local dirty only on an exact match after revalidation. Never clear durable membership when
-  local work finishes or its lease expires. An older numeric call may land **after** a newer
-  writer has verified and cleared its own job, then its process may die: the next full sweep
-  still reads that user and repairs from current canonical state. No finite in-flight expiry
-  is taken as proof that a delayed platform call cannot land; no generation fence in a
-  numeric-only index is falsely advertised. Successful revalidation does not make the two
-  stores atomic. Readers reject mismatched pairs and retain their complete old cache; hidden
-  rows are eventually repaired by discovery, not by examining only numeric top candidates.
-- **Repair costs.** First enrollment needs at most 16 shared update calls before the canonical
-  update; later jobs in that process may reuse acknowledged enrollment. With existing retry
-  bounds this is up to 64 backend attempts for enrollment, plus the canonical call. Each shared
-  call permits four backend attempts; each ordered get/write permits three. These count against
-  slice headroom when the worker retries enrollment/repair, and against ordinary store budgets
-  on the submit path; partial work defers rather than silently skipping enrollment. Directory traversal
-  costs one fresh shared read per visited node; inspecting one user costs one shared read,
-  up to one ordered get per configured earliest all-time board (maximum 100), and, per
-  mismatched index, one ordered write plus one fresh shared revalidation read. The kit reserves worst-case retry attempts within its slice. Shared reads use platform read
-  budget but have no local StoreBudget admission; ordered operations use existing ordered-store
-  admission. Platform throttling and bounded retry/backoff still apply. These are not MemoryStore
-  reservations. The 32-attempt slice spans
-  users/boards across intervals; never try 100 boards atomically or hide retries in the budget.
-  The directory has no TTL; no active/uncertain repair is dropped to bound work. Periodic
-  records keep their existing period TTL, not this all-time discovery lifecycle.
-
-Fetching only N rows and sorting them is **not sufficient**: a better tie may be on the next
-page, including at a shard boundary. On `earliest` boards, all-time `topWithTies` drains pages
-until it has N candidates **and the entire Nth-value tie**, or proves exhaustion. Each page
-advance is budgeted as an ordered list request; caller errors, retries and backoff follow
-§23.3. `count` is 1..100; `maxRows` defaults to 1000, integer `count..10000`. It returns all
-boundary ties, not just N; if completeness cannot be proved within the cap, returns
-`(false, "scan_limit")`, never a truncated success. One look-ahead row may prove the boundary
-ended but is not returned. Budget/platform failures likewise return no partial result.
-
-Periodic readers use exclusive `{key,sortKey}` cursors (§23.4) to drain each shard through its
-own Nth-value tie, with one refresh-wide `tieScanLimit`. Merge complete candidates by
-`(value by order, at ascending, userId ascending)` and trim only afterwards. Equal-value rows
-must not be discarded by `cutToTop`; only a **strictly worse value** may be cut. A cap, failed
-page, repeated cursor, or conflicting metadata aborts the refresh, retains the previous
-complete cache, and backs off. All shared-cache readers adopt the same ordered rows.
-Default `userId` boards retain their existing storage/read path and tie behaviour.
+The independent `topWithTies` ordered-store method drains pages through the Nth-value tie or
+until exhausted. `count` is 1..100; `maxRows` defaults to 1000, integer `count..10000`.
+It returns the complete boundary tie, or `(false, "scan_limit")` when completeness cannot be
+proved within the cap; budget/platform failures likewise return no partial result. This
+provider method does not imply that the Leaderboards kit uses complete-boundary scans.
 
 **Existing `max` clarified:** on an all-time `asc` board it keeps the smaller (better) value;
-on `desc` it keeps the larger. `set` means latest, not "fastest". The order is not changed by
-this addition. Details and cost knobs: [leaderboards](kits/leaderboards.md).
+on `desc` it keeps the larger. `set` means latest, not "fastest". Details:
+[leaderboards](kits/leaderboards.md).
 
 ### 25.3 Rarity and Plot presentation (added in 1.9.0)
 

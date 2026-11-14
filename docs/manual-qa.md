@@ -303,8 +303,8 @@ assumes; open problems are in [known-issues.md](known-issues.md) (O14 to O45).
   the first retains remaining lifetime and the second starts its full lifetime afterwards.
   Repeat with two mounted modals, a named custom screen, rapid open/close and HUD remount.
 - [ ] A centisecond asc board displays exact hundredths, including a minute rollover; two
-  equal values show the earlier server-recorded achievement first, and a boundary tie is not
-  truncated before sorting. Cross-server persistence is simulated, not proved by a screenshot.
+  equal values in the displayed rows use ascending numeric userId, regardless of submission order.
+  Cross-server persistence is simulated, not proved by a screenshot.
 - [ ] Plot slot DisplayYaw=180 faces the opposite direction; compare 0 with a decorator active.
   labels=false creates no kit ItemLabel; short maxDistance and custom size take effect.
 - [ ] With the configured Studio staff bypass disabled by the registered authorizer, a real

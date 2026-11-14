@@ -1197,22 +1197,10 @@ these pages before relying on a limit.
   not authority to reach another section. Rewriting an existing copy in place preserves uid and
   paid tags; remove/add would regenerate identity and collide with paid-grant checks. Mail
   normalizes only its reserved gift payload at every consumption boundary, not arbitrary ids.
-- **Plain numeric indexes, canonical metadata, complete ties.** OrderedDataStore accepts integer
-  values and has neither metadata nor versioning; GetSortedAsync is paged (maximum 100 per page):
-  https://create.roblox.com/docs/reference/engine/classes/OrderedDataStore.
-  Packing time into low digits would narrow or overflow existing values, so earliest is opt-in
-  with separate durable metadata and a repairable numeric index. It is eventually consistent,
-  not an atomic two-store write. A kit-owned durable radix directory enrolls each user before
-  canonical/index changes; bounded fair sweeps revisit even clean entries. Completion never
-  clears discovery membership: an old numeric call may land after a newer completion and
-  outlive its writer. Permanent all-time membership trades ongoing scan/storage costs for
-  discoverability without another submission or login; per-node/slice bounds are not a global
-  membership cap. The live achievement clock is seconds, not sub-second chronology, and skewed
-  unequal times remain unequal. Equal independently timed max/sum winners take minimum time;
-  a legacy untimed equal winner stays untimed. A page-local re-sort loses ties at the cutoff: drain the whole
-  boundary or fail the refresh and keep a complete old cache. Sorted-map exclusive key/sortKey
-  bounds support the same rule on sharded periodic boards:
-  https://create.roblox.com/docs/reference/engine/classes/MemoryStoreSortedMap.
+- **Defer achievement-time tie-breaking.** Lossless coexistence and migration from numeric-only
+  leaderboard writers are unproven. The kit retains numeric indexes and userId tie ordering;
+  requesting `earliest` fails boot. Centisecond formatting remains independent of tie order.
+  The generic ordered-store `topWithTies` provider remains available independently.
 - **A read is not a write.** shared.get calls GetAsync without local caching, retains tombstone
   semantics, and exposes failed versus missing. GetAsync normally caches for four seconds;
   coordination must not mistake that cache for a fresh cross-server fact:
