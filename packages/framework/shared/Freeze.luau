@@ -135,6 +135,53 @@ local function share(new: any, old: any): (any, boolean)
 end
 Freeze.share = share
 
+-- Internal commit path: combine structural comparison and freezing in one post-order walk.
+-- `old` is a committed immutable tree. Equal working copies are discarded (not frozen),
+-- while changed/added descendants are already frozen when their parent is frozen. Keep the
+-- public share/deepFreeze helpers separate: callers of share still get mutable results.
+local function shareFrozen(new: any, old: any): (any, boolean)
+	if new == old then
+		return old, false
+	end
+	if not isPlain(new) then
+		return new, true
+	end
+	if not isPlain(old) then
+		return Freeze.deepFreeze(new), true
+	end
+	if table.isfrozen(new) then
+		return share(new, old)
+	end
+	local changed = false
+	for k, v in new do
+		local o = old[k]
+		if v ~= o then
+			if type(v) == "table" then
+				local merged, differs = shareFrozen(v, o)
+				new[k] = merged
+				if differs then
+					changed = true
+				end
+			else
+				changed = true
+			end
+		end
+	end
+	if not changed then
+		for k in old do
+			if new[k] == nil then
+				changed = true
+				break
+			end
+		end
+	end
+	if not changed then
+		return old, false
+	end
+	return table.freeze(new), true
+end
+Freeze.shareFrozen = shareFrozen
+
 --[[
 	Frozen deep copy that reuses the previous one (v1.3.0, benchmark fix).
 	`prevSource` is the committed table the frozen `prevView` was built from. Any subtree of `value`

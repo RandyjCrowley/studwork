@@ -1646,7 +1646,25 @@ end
 -- changes. Pure: `tag` = `git -C <coreDir> describe --tags --exact-match HEAD` output (nil/"" when
 -- HEAD is not a tag), `status` = `git -C <coreDir> status --porcelain` output (nil when the folder
 -- isn't a git checkout: submodule not initialised).
-function Guard.corePinFindings(coreDir: string, tag: string?, status: string?): { string }
+-- Capability marker checked by new-project before it invokes the selected checkout's hook.
+Guard.SCAFFOLD_REF_CAPABILITY = 1
+
+local function exactSha(value: any): boolean
+	return type(value) == "string" and #value == 40 and string.match(value, "^%x+$") ~= nil
+end
+
+function Guard.scaffoldRefAllowed(coreDir: string, status: string?, o: any): boolean
+	if not o or not o.single or o.noHead ~= true or o.noRefs ~= true or status ~= "" then
+		return false
+	end
+	if not exactSha(o.ref) or o.head ~= o.ref or type(o.staged) ~= "string" then
+		return false
+	end
+	local mode, sha, stage, path = string.match(o.staged, "^(%d+) (%x+) (%d)\t([^\n]+)\n?$")
+	return mode == "160000" and sha == o.ref and stage == "0" and path == coreDir
+end
+
+function Guard.corePinFindings(coreDir: string, tag: string?, status: string?, scaffold: any?): { string }
 	local findings = {}
 	if status == nil then
 		table.insert(
@@ -1655,7 +1673,10 @@ function Guard.corePinFindings(coreDir: string, tag: string?, status: string?): 
 		)
 		return findings
 	end
-	if tag == nil or not string.match(tag, "^v%d+%.%d+%.%d+$") then
+	if
+		(tag == nil or not string.match(tag, "^v%d+%.%d+%.%d+$"))
+		and not Guard.scaffoldRefAllowed(coreDir, status, scaffold)
+	then
 		table.insert(
 			findings,
 			`{coreDir}: [packages] the framework submodule is not at a release tag (git -C {coreDir} checkout vX.Y.Z)`
@@ -1676,7 +1697,20 @@ function Guard.gitFindings(): { string }
 	if Roots.external then
 		local tag = git({ "-C", Roots.CORE, "describe", "--tags", "--exact-match", "HEAD" })
 		local status = git({ "-C", Roots.CORE, "status", "--porcelain" })
-		for _, f in Guard.corePinFindings(Roots.CORE, tag and (string.gsub(tag, "%s+$", "")), status) do
+		-- Independent from packagesFindings' broader adoption-first-pin permission.
+		local refs = git({ "for-each-ref", "--count=1", "--format=%(refname)", "refs/" })
+		local coreHead = git({ "-C", Roots.CORE, "rev-parse", "--verify", "HEAD" })
+		local scaffold = {
+			single = Roots.single,
+			noHead = git({ "rev-parse", "--verify", "-q", "HEAD" }) == nil,
+			noRefs = refs ~= nil and string.gsub(refs, "%s+", "") == "",
+			ref = process.env.STUDWORK_SCAFFOLD_REF,
+			head = coreHead and string.gsub(coreHead, "%s+$", ""),
+			staged = git({ "ls-files", "--stage", "--", Roots.CORE }),
+		}
+		for _, f in
+			Guard.corePinFindings(Roots.CORE, tag and (string.gsub(tag, "%s+$", "")), status, scaffold)
+		do
 			table.insert(findings, f)
 		end
 	end
@@ -2598,6 +2632,49 @@ local function selfTest(): boolean
 	expectClean(
 		"games repo: submodule bump alone",
 		Guard.packagesFindings("main", {}, { "roblox-core" }, inGames)
+	)
+	local sha = string.rep("a", 40)
+	local initialRef = {
+		single = true,
+		noHead = true,
+		noRefs = true,
+		ref = sha,
+		head = sha,
+		staged = "160000 " .. sha .. " 0\tstudwork\n",
+	}
+	expectClean("scaffold ref: exact initial gitlink", Guard.corePinFindings("studwork", nil, "", initialRef))
+	for _, case in
+		{
+			{ "scaffold ref: wrong SHA", "ref", string.rep("b", 40) },
+			{ "scaffold ref: existing HEAD", "noHead", false },
+			{ "scaffold ref: orphan refs", "noRefs", false },
+			{
+				"scaffold ref: staged mismatch",
+				"staged",
+				"160000 " .. string.rep("b", 40) .. " 0\tstudwork\n",
+			},
+			{ "scaffold ref: missing gitlink", "staged", "" },
+			{ "scaffold ref: conflict stage", "staged", "160000 " .. sha .. " 1\tstudwork\n" },
+			{ "scaffold ref: wrong mode", "staged", "100644 " .. sha .. " 0\tstudwork\n" },
+			{ "scaffold ref: games repo", "single", false },
+			{ "scaffold ref: missing env", "ref", "" },
+			{ "scaffold ref: abbreviated SHA", "ref", "aaaaaaa" },
+			{ "scaffold ref: multiple stages", "staged", initialRef.staged .. initialRef.staged },
+		}
+	do
+		local changed = table.clone(initialRef)
+		changed[case[2]] = case[3]
+		expectCheck(case[1], Guard.corePinFindings("studwork", nil, "", changed), "packages")
+	end
+	expectCheck(
+		"scaffold ref: dirty core",
+		Guard.corePinFindings("studwork", nil, " M module.luau\n", initialRef),
+		"packages"
+	)
+	expectCheck(
+		"scaffold ref: missing submodule",
+		Guard.corePinFindings("studwork", nil, nil, initialRef),
+		"packages"
 	)
 	expectClean("core pin: tag, clean", Guard.corePinFindings("roblox-core", "v1.4.0", ""))
 	expectCheck("core pin: not a tag", Guard.corePinFindings("roblox-core", nil, ""), "packages")

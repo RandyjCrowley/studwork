@@ -14,6 +14,7 @@
 # fails. --keep leaves the temp repo for inspection.
 source "$(dirname "$0")/_common.sh"
 help_if_asked "$0" "$@"
+clear_git_repo_env
 
 is_games_repo && die "run tools/test-games-repo in the roblox-core repo itself"
 KEEP=0

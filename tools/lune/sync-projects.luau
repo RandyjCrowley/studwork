@@ -72,6 +72,7 @@ for _, path in projects do
 	local dir = string.match(path, "^(.*)/[^/]+$") or "."
 	local out, changes = SyncProjects.sync(path, text, entries, {
 		localization = fs.isDir(under(dir, SyncProjects.LOCALIZATION_PATH)),
+		isDir = fs.isDir,
 	})
 	if out ~= text then
 		drift += 1

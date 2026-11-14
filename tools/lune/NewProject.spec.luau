@@ -11,6 +11,31 @@ local function parse(args)
 end
 
 describe("NewProject.parseArgs", function()
+	it(
+		"accepts one literal ref, rejecting mixed pins, duplicates, controls and revision expressions",
+		function()
+			expect(parse({ "proj", "--ref", "feature/tools" }).ref).toBe("feature/tools")
+			expect(parse({ "proj", "--ref=" .. string.rep("a", 40) }).ref).toBe(string.rep("a", 40))
+			for _, args in
+				{
+					{ "proj", "--ref", "main", "--tag", "v1.8.0" },
+					{ "proj", "--ref", "main", "--ref", "other" },
+					{ "proj", "--no-install", "--no-install" },
+					{ "proj", "--ref", "--bad" },
+					{ "proj", "--ref", "HEAD~1" },
+					{ "proj", "--ref", "-x" },
+					{ "proj", "--ref", "a\nb" },
+					{ "proj", "--ref", "a\rb" },
+					{ "proj", "--ref", "a\tb" },
+					{ "proj", "--ref", "refs/heads/../x" },
+				}
+			do
+				local opts, err = parse(args)
+				expect(opts).toBeNil()
+				expect(type(err)).toBe("string")
+			end
+		end
+	)
 	it("defaults: name from the folder, the public StudWork url, install on, tag from the caller", function()
 		local opts = parse({ "../work/my-game/" })
 		expect(opts.path).toBe("../work/my-game/")

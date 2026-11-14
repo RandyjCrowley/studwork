@@ -204,6 +204,12 @@ type TxState = {
 	meta: { [string]: any },
 }
 
+-- One runner/error handler for every transaction: the coroutine still provides the same
+-- no-yield fence and xpcall traceback, without per-call wrapper closures/upvalue writes.
+local function transactionFailure(value: any): any
+	return { value = value, trace = tostring(value) .. "\n[ctx.tx] traceback:\n" .. debug.traceback() }
+end
+
 local NO_SECTION = newproxy(false)
 
 function Data.new(opts: any): any
@@ -214,7 +220,7 @@ function Data.new(opts: any): any
 	local records: { [any]: Record } = {}
 	local failed: { [any]: string } = {}
 	local loadedListeners: { [string]: { (any) -> () } } = {}
-	local changeListeners: { (any) -> () } = {}
+	local changeListeners: { (any, { [string]: boolean }?) -> () } = {}
 	local messageHandlers: { [string]: (any, any, () -> ()) -> () } = {}
 
 	-- Per-module data specs in boot order, with migrations resolved once at boot.
@@ -270,9 +276,9 @@ function Data.new(opts: any): any
 	})
 	local d = {}
 
-	local function changed(player: any)
+	local function changed(player: any, keys: { [string]: boolean }?)
 		for _, fn in changeListeners do
-			local ok, err = pcall(fn :: any, player)
+			local ok, err = pcall(fn :: any, player, keys)
 			if not ok then
 				log("[StudWork] data change listener failed: " .. tostring(err))
 			end
@@ -486,7 +492,7 @@ function Data.new(opts: any): any
 				end
 			end
 		end
-		changed(player)
+		changed(player, nil)
 		return true, nil
 	end
 
@@ -555,7 +561,7 @@ function Data.new(opts: any): any
 		table.insert(loadedListeners[key], fn)
 	end
 
-	function d.onChange(fn: (any) -> ())
+	function d.onChange(fn: (any, { [string]: boolean }?) -> ())
 		table.insert(changeListeners, fn)
 	end
 
@@ -637,16 +643,17 @@ function Data.new(opts: any): any
 		end
 	end
 
+	-- These rejection handlers capture no transaction state; share them instead of allocating
+	-- identical closures for every income/save transaction.
+	local function rejectHandleWrite(_, key: any)
+		error(`tx is read-only (tried to set '{tostring(key)}')`, 2)
+	end
+	local function rejectHandleIteration()
+		error("tx cannot be iterated: it is a sealed handle; use ctx.section(tx)", 2)
+	end
 	local function makeHandle(state: TxState, extras: { [string]: any }?): any
-		local after = function(fn: () -> ())
-			if type(fn) ~= "function" then
-				error("tx.after expects a function", 2)
-			end
-			table.insert(state.after, fn)
-		end
-		local retryLater = function()
-			state.retry = true
-		end
+		local after: any = nil
+		local retryLater: any = nil
 		local player = state.player
 		local meta = table.freeze({
 			__index = function(_, key: any): any
@@ -656,8 +663,21 @@ function Data.new(opts: any): any
 				if key == "player" then
 					return player
 				elseif key == "after" then
+					if after == nil then
+						after = function(fn: () -> ())
+							if type(fn) ~= "function" then
+								error("tx.after expects a function", 2)
+							end
+							table.insert(state.after, fn)
+						end
+					end
 					return after
 				elseif key == "retryLater" then
+					if retryLater == nil then
+						retryLater = function()
+							state.retry = true
+						end
+					end
 					return retryLater
 				end
 				error(
@@ -665,12 +685,8 @@ function Data.new(opts: any): any
 					2
 				)
 			end,
-			__newindex = function(_, key: any)
-				error(`tx is read-only (tried to set '{tostring(key)}')`, 2)
-			end,
-			__iter = function()
-				error("tx cannot be iterated: it is a sealed handle; use ctx.section(tx)", 2)
-			end,
+			__newindex = rejectHandleWrite,
+			__iter = rejectHandleIteration,
 			__tostring = function()
 				return `Tx({playerLabel(player)})`
 			end,
@@ -716,6 +732,25 @@ function Data.new(opts: any): any
 		return if state then state.player else nil
 	end
 
+	-- A private completion token distinguishes the runner's own suspension from a callback
+	-- yield. Completed runners are reusable; callback yields/errors outside xpcall abandon the
+	-- runner. Clear all per-call references before parking, including the result handoff slots.
+	local completed = newproxy(false)
+	local admitted = newproxy(false)
+	local runner: thread? = nil
+	local txSuccess = false
+	local txResult: any = nil
+	local function runTransaction(fn: any, handle: any, admission: any)
+		while true do
+			-- A callback can retain coroutine.running(). A later external resume must not
+			-- execute its arguments or disclose the completion token; discard poisoned runners.
+			assert(admission == admitted, "transaction runner resumed outside ctx.tx")
+			txSuccess, txResult = xpcall(fn, transactionFailure, handle)
+			fn, handle, admission = nil, nil, nil
+			fn, handle, admission = coroutine.yield(completed)
+		end
+	end
+
 	-- opts: { extras?, meta?, deferAfter? }. Returns (committed, result, effects?) where effects is
 	-- the tx.after list when opts.deferAfter (the caller runs it), else nil (already run).
 	function d.runTx(player: any, fn: (tx: any) -> ...any, runOpts: any?): (boolean, any, any)
@@ -746,52 +781,52 @@ function Data.new(opts: any): any
 		txState[handle] = state
 		openTx = handle
 
-		local failure: { value: any, trace: string }? = nil
-		local result: any = nil
-		local co = coroutine.create(function()
-			xpcall(function()
-				result = fn(handle)
-			end, function(e: any)
-				failure = { value = e, trace = tostring(e) .. "\n[ctx.tx] traceback:\n" .. debug.traceback() }
-			end)
-		end)
-		local resumed, resumeErr = coroutine.resume(co)
+		local co = if runner and coroutine.status(runner) == "suspended"
+			then runner
+			else coroutine.create(runTransaction)
+		runner = nil
+		local resumed, marker = coroutine.resume(co, fn, handle, admitted)
+		local success, result = txSuccess, txResult
+		txSuccess, txResult = false, nil
 		openTx = nil
 		txState[handle] = nil -- the handle is dead from here on: section(tx) errors
 		if not resumed then
-			error(resumeErr, 0)
+			error(marker, 0)
 		end
-		if coroutine.status(co) ~= "dead" then
+		if marker ~= completed then
 			coroutine.close(co)
 			error(Data.YIELD_ERROR, 3)
 		end
+		runner = co
 		if state.retry then
 			return false, nil, nil
 		end
-		if failure then
+		if not success then
+			local failure = result :: any
 			if type(failure.value) == "string" then
 				error(failure.trace, 0)
 			end
 			error(failure.value, 0)
 		end
-		local anyChange = false
+		local changedKeys: { [string]: boolean }? = nil
 		for key, w in state.working do
 			if w == NO_SECTION then
 				continue
 			end
 			-- structural sharing: unchanged subtrees keep the committed tables (benchmark fix)
-			local merged, differs = Freeze.share(w, record.root[key])
+			local merged, differs = Freeze.shareFrozen(w, record.root[key])
 			if differs then
-				-- freeze what the commit adds (shared subtrees already are), so a
-				-- reference kept from ctx.section(tx) can't change committed data after the tx
-				-- ends; a late write raises "attempt to modify a readonly table"
-				record.root[key] = Freeze.deepFreeze(merged)
+				-- The fused walk freezes only changed paths; unchanged committed subtrees
+				-- keep their identity and retained working references cannot mutate commits.
+				record.root[key] = merged
 				record.versions[key] = nextVersion()
-				anyChange = true
+				local keys: { [string]: boolean } = changedKeys or {}
+				keys[key] = true
+				changedKeys = keys
 			end
 		end
-		if anyChange and not o._import then
-			changed(player)
+		if changedKeys ~= nil and not o._import then
+			changed(player, table.freeze(changedKeys))
 		end
 		if o.deferAfter then
 			return true, result, state.after

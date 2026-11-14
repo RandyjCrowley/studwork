@@ -49,6 +49,10 @@ type Entry = {
 	state: any,
 	subscribed: boolean,
 	sent: any,
+	fullDirty: boolean,
+	dirtyModules: { [string]: boolean },
+	dirtyData: { [string]: boolean },
+	dataRoot: any,
 }
 
 local function checkKey(key: any, what: string)
@@ -64,8 +68,9 @@ end
 function Replication.new(opts: any): any
 	local data = opts.data
 	local isPlayer: (any) -> boolean = opts.isPlayer
-	local specs: { ModuleSpec } = {}
-	local specNames: { [string]: boolean } = {}
+	local specs: { [string]: ModuleSpec } = {}
+	local moduleNames: { [string]: boolean } = {}
+	local sectionModules: { [string]: string } = {}
 	for _, ref in opts.modules do
 		local d = ref.data
 		if d and type(d.replicate) == "table" and #d.replicate > 0 then
@@ -79,8 +84,9 @@ function Replication.new(opts: any): any
 					table.insert(fields, f)
 				end
 			end
-			table.insert(specs, { name = ref.name, key = d.key, fields = fields })
-			specNames[ref.name] = true
+			specs[ref.name] = { name = ref.name, key = d.key, fields = fields }
+			moduleNames[ref.name] = true
+			sectionModules[d.key] = ref.name
 		end
 	end
 
@@ -120,6 +126,10 @@ function Replication.new(opts: any): any
 				state = nil,
 				subscribed = false,
 				sent = nil,
+				fullDirty = true,
+				dirtyModules = {},
+				dirtyData = {},
+				dataRoot = nil,
 			}
 			entries[player] = entry
 		end
@@ -188,6 +198,10 @@ function Replication.new(opts: any): any
 		end
 		local fw = frameworkBuilt.value
 		local previous = entry.state
+		local full = entry.fullDirty
+			or previous == nil
+			or previous.loaded ~= loaded
+			or entry.dataRoot ~= source
 		local modules: { [string]: any } = if previous then previous.modules else {}
 		local owned = previous == nil
 		local function put(name: string, value: any)
@@ -199,60 +213,68 @@ function Replication.new(opts: any): any
 				modules[name] = value
 			end
 		end
-		for _, spec in specs do
+		local candidates: { [string]: boolean } = if full then moduleNames else entry.dirtyModules
+		for name in candidates do
+			local spec = specs[name]
+			if spec == nil and sharedModule[name] == nil and entry.extra[name] == nil then
+				continue
+			end
 			local d: any = false -- false: the module has a replicated section but no data yet
-			if loaded then
-				local version = if versions
-					then versions[spec.key] or 0
-					else data.sectionVersion(player, spec.key)
-				local cache = entry.caches[spec.name]
-				if cache == nil or cache.version ~= version or (source ~= nil and cache.root ~= source) then
-					local view = if source then source[spec.key] else data.view(player, spec.key)
-					local picked: { [string]: any } = if cache then cache.data else {}
-					local pickedOwned = cache == nil
-					for _, f in spec.fields do
-						local value = if type(view) == "table" then view[f] else nil
-						local copied = if source ~= nil
-							then Snapshot.copyCommitted(
-								value,
-								if cache then cache.view[f] else nil,
-								if cache then cache.data[f] else nil
-							)
-							elseif cache and type(cache.view) == "table" then Snapshot.copyShared(
-								value,
-								cache.view[f],
-								cache.data[f]
-							)
-							else Snapshot.copy(value)
-						if picked[f] ~= copied then
-							if not pickedOwned then
-								picked = table.clone(picked)
-								pickedOwned = true
+			if spec ~= nil and loaded then
+				local cached = entry.caches[name]
+				if not full and not entry.dirtyData[spec.key] and cached ~= nil then
+					d = cached.data
+				else
+					local version = if versions
+						then versions[spec.key] or 0
+						else data.sectionVersion(player, spec.key)
+					local cache = entry.caches[spec.name]
+					if
+						cache == nil
+						or cache.version ~= version
+						or (source ~= nil and cache.root ~= source)
+					then
+						local view = if source then source[spec.key] else data.view(player, spec.key)
+						local picked: { [string]: any } = if cache then cache.data else {}
+						local pickedOwned = cache == nil
+						for _, f in spec.fields do
+							local value = if type(view) == "table" then view[f] else nil
+							local copied = if source ~= nil
+								then Snapshot.copyCommitted(
+									value,
+									if cache then cache.view[f] else nil,
+									if cache then cache.data[f] else nil
+								)
+								elseif cache and type(cache.view) == "table" then Snapshot.copyShared(
+									value,
+									cache.view[f],
+									cache.data[f]
+								)
+								else Snapshot.copy(value)
+							if picked[f] ~= copied then
+								if not pickedOwned then
+									picked = table.clone(picked)
+									pickedOwned = true
+								end
+								picked[f] = copied
 							end
-							picked[f] = copied
+						end
+						if cache == nil then
+							cache = { version = version, data = picked, view = view, root = source }
+							entry.caches[spec.name] = cache
+						else
+							cache.version, cache.data, cache.view, cache.root = version, picked, view, source
 						end
 					end
-					if cache == nil then
-						cache = { version = version, data = picked, view = view, root = source }
-						entry.caches[spec.name] = cache
-					else
-						cache.version, cache.data, cache.view, cache.root = version, picked, view, source
-					end
+					d = cache.data
 				end
-				d = cache.data
 			end
-			put(spec.name, moduleState(entry, spec.name, d))
+			put(name, moduleState(entry, name, d))
 		end
-		for name in sharedModule do
-			if not specNames[name] then
-				put(name, moduleState(entry, name, false))
-			end
-		end
-		for name in entry.extra do
-			if not specNames[name] and sharedModule[name] == nil then
-				put(name, moduleState(entry, name, false))
-			end
-		end
+		entry.fullDirty = false
+		entry.dataRoot = source
+		table.clear(entry.dirtyModules)
+		table.clear(entry.dirtyData)
 		if
 			previous ~= nil
 			and previous.modules == modules
@@ -276,15 +298,51 @@ function Replication.new(opts: any): any
 		end
 	end
 
+	-- Full invalidation remains available for lifecycle changes and older injected providers.
 	function r.markDirty(player: any)
-		if isPlayer(player) then
+		local entry = entryFor(player)
+		if entry then
+			entry.fullDirty = true
 			dirty[player] = true
 		end
 	end
 
-	local function markAll()
-		for player in entries do
-			dirty[player] = true
+	local function markModule(player: any, entry: Entry, name: string)
+		entry.dirtyModules[name] = true
+		moduleNames[name] = true
+		dirty[player] = true
+	end
+
+	-- Internal Data hint: keys, never the mutable working sections. A nil hint denotes load
+	-- or replacement and must invalidate everything. Multiple commits accumulate until flush.
+	function r.markDataDirty(player: any, keys: { [string]: boolean }?)
+		if keys == nil then
+			r.markDirty(player)
+			return
+		end
+		local entry = entryFor(player)
+		if entry == nil then
+			return
+		end
+		for key in keys do
+			local name = sectionModules[key]
+			if name then
+				entry.dirtyData[key] = true
+				markModule(player, entry, name)
+			end
+		end
+	end
+
+	local function markAll(name: string?)
+		if name then
+			moduleNames[name] = true -- setAll may run before the first player joins
+		end
+		for player, entry in entries do
+			if name then
+				markModule(player, entry, name)
+			else
+				dirty[player] = true -- framework-only change; module caches stay valid
+			end
 		end
 	end
 
@@ -294,6 +352,7 @@ function Replication.new(opts: any): any
 		if entry == nil then
 			return
 		end
+		entry.fullDirty = true
 		entry.state = build(player, entry)
 		sync.subscribe(player, entry.state)
 		entry.subscribed = true
@@ -338,7 +397,7 @@ function Replication.new(opts: any): any
 		end
 		entry.framework[key] = wire(value)
 		entry.frameworkVersion += 1
-		r.markDirty(player)
+		dirty[player] = true
 	end
 
 	function r.setFrameworkAll(key: string, value: any)
@@ -384,7 +443,7 @@ function Replication.new(opts: any): any
 				if mine[key] ~= value or type(value) == "table" then
 					mine[key] = wire(value)
 					entry.extraVersions[name] = (entry.extraVersions[name] or 0) + 1
-					r.markDirty(player)
+					markModule(player, entry, name)
 				end
 			end,
 			setAll = function(key: string, value: any)
@@ -396,7 +455,7 @@ function Replication.new(opts: any): any
 				end
 				mine[key] = wire(value)
 				sharedVersions[name] = (sharedVersions[name] or 0) + 1
-				markAll()
+				markAll(name)
 			end,
 			sent = function(player: any, key: string): any
 				local entry = entries[player]

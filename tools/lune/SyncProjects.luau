@@ -413,6 +413,30 @@ local function syncLocalization(tree: any, want: boolean, changes: { string })
 	end
 end
 
+-- Remove generated paths only; never discard customized children/properties.
+local function prunePath(holder: any, part: string, expected: string)
+	local node = field(holder, part)
+	if field(node, "$path") == expected then
+		remove(node, "$path")
+		if #node.keys == 0 then
+			remove(holder, part)
+		end
+	end
+end
+
+local function pruneClient(holder: any, dir: string, isDir: (string) -> boolean)
+	local modulePath = field(field(holder, "module"), "$path")
+	local client = field(holder, "client")
+	local clientPath = field(client, "$path")
+	if type(modulePath) ~= "string" or type(clientPath) ~= "string" then
+		return
+	end
+	local base = string.match(modulePath, "^(.*)/module%.luau?$")
+	if base and clientPath == base .. "/client" and not isDir(dir .. "/" .. clientPath) then
+		prunePath(holder, "client", clientPath)
+	end
+end
+
 function SyncProjects.sync(
 	projectPath: string,
 	text: string,
@@ -463,9 +487,22 @@ function SyncProjects.sync(
 		end
 		for _, entry in generated do
 			if serviceName == "ReplicatedStorage" then
-				local holder = newObject()
+				local holder = modules.vals[entry.name]
+				if type(holder) ~= "table" or not holder.__object then
+					holder = newObject()
+				end
+				-- Inspect conventional paths before canonicalizing module.luau: an equivalent
+				-- shorter relative spelling must not make a deleted client look customized.
+				if opts and type(opts.isDir) == "function" then
+					pruneClient(holder, dir, opts.isDir)
+				end
 				set(holder, "$className", "Folder")
 				set(holder, "module", pathNode(SyncProjects.relative(dir, entry.module)))
+				for _, part in { "client", "shared", "migrations" } do
+					if not entry[part] then
+						prunePath(holder, part, SyncProjects.relative(dir, entry.dir .. "/" .. part))
+					end
+				end
 				if entry.client then
 					set(holder, "client", pathNode(SyncProjects.relative(dir, entry.client)))
 				end
@@ -481,6 +518,16 @@ function SyncProjects.sync(
 			end
 		end
 		service.vals.Modules = rebuilt
+	end
+	if type(opts) == "table" and type(opts.isDir) == "function" then
+		local rs = tree.vals.ReplicatedStorage
+		pruneClient(field(rs, "GameModule"), dir, opts.isDir)
+		local modules = field(rs, "Modules")
+		if modules then
+			for _, key in modules.keys do
+				pruneClient(modules.vals[key], dir, opts.isDir)
+			end
+		end
 	end
 	if type(opts) == "table" and type(opts.localization) == "boolean" then
 		syncLocalization(tree, opts.localization, changes)

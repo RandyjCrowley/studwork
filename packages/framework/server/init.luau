@@ -742,8 +742,8 @@ function Server.start(gameConfig: any, serverConfig: any?, opts: any?): any
 			makeSync = platform.makeSync,
 			log = warnLog,
 		})
-		rt.data.onChange(function(player: any)
-			rt.replication.markDirty(player)
+		rt.data.onChange(function(player: any, keys: { [string]: boolean }?)
+			rt.replication.markDataDirty(player, keys)
 		end)
 		-- (v1.7.0, §23.1-§23.2) state.framework.env and state.framework.flags
 		rt.replication.setFrameworkAll("env", rt.env.name())

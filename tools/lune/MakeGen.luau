@@ -140,14 +140,24 @@ end
 
 -- README_TEMPLATE: templates/module/README.md.tmpl
 
-function MakeGen.moduleFiles(name: string, dir: string, opts: { net: boolean? }?): { [string]: string }
+function MakeGen.moduleFiles(
+	name: string,
+	dir: string,
+	opts: { net: boolean?, version: string? }?
+): { [string]: string }
+	local range = FRAMEWORK_RANGE
+	if opts and opts.version then
+		local major, minor = string.match(opts.version, "^(%d+)%.(%d+)%.%d+$")
+		assert(major and minor, "MakeGen: invalid framework version")
+		range = `^{major}.{minor}.0`
+	end
 	local vars = {
 		Name = name,
 		UPPER = string.upper(name),
 		camel = MakeGen.camel(name),
 		key = MakeGen.camel(name),
 		dir = dir,
-		range = FRAMEWORK_RANGE,
+		range = range,
 	}
 	local files = {
 		["module.luau"] = fill(template("module/module.luau.tmpl"), vars),
@@ -182,7 +192,7 @@ function MakeGen.writeModule(
 	fs: any,
 	name: string,
 	dir: string,
-	opts: { net: boolean? }?
+	opts: { net: boolean?, version: string? }?
 ): ({ [string]: string }?, string?)
 	if not MakeGen.isModuleName(name) then
 		return nil,
@@ -271,7 +281,7 @@ function MakeGen.nextMigration(
 	existing: { string },
 	label: string?,
 	dir: string?,
-	opts: { from: number? }?
+	opts: { from: number?, key: string? }?
 ): (any?, string?)
 	local name = moduleNameOf(source)
 	if name == nil then
@@ -304,7 +314,7 @@ function MakeGen.nextMigration(
 	local file = string.format("%03d_%s", to, slug)
 	local vars = {
 		Name = name,
-		key = dataKeyOf(source) or "?",
+		key = (opts and opts.key) or dataKeyOf(source) or "?",
 		from = tostring(version),
 		to = tostring(to),
 		file = file,
@@ -344,7 +354,7 @@ function MakeGen.writeMigration(
 	fs: any,
 	dir: string,
 	label: string?,
-	opts: { from: number? }?
+	opts: { from: number?, key: string? }?
 ): (any?, string?)
 	local modulePath = dir .. "/module.luau"
 	if not fs.isFile(modulePath) then
