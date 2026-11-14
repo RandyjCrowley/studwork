@@ -210,9 +210,14 @@ skip. Always replace generated placeholder migration assertions with real old-sa
 
 ## Reproduce an old item-id save (v1.9.0)
 
-Enable `Items,Inventory`, keep the target `pebble` definition in `Config.items`, and add
-`itemRenames = { old_pebble = "pebble" }` at the top level of GameConfig. Save this spec and run
-`tools/test src/server/ItemRenames.spec.luau` (games repo: prefix the game's folder).
+Enable `Items,Inventory`. The spec below is self-contained: its minimal item fixture has no kit
+namespaces and works unchanged alongside the default generated Config. It deliberately does
+**not** pass `Config.items` into an Items+Inventory-only harness: the default catalog declares
+`economy` and `companions` fields, which require Economy and Companions to be enabled too.
+Do not bypass namespace validation. For the running game, keep the target `pebble` in Config.items
+and add `itemRenames = { old_pebble = "pebble" }` at the top level of GameConfig.
+Save the spec, run `tools/format` before `tools/lint` (also after copying/editing any later recipe),
+then `tools/test src/server/ItemRenames.spec.luau` (games repo: prefix the game's folder).
 The exact sectioned save envelope is below: framework schema 2, Inventory section version 1,
 then `inventory.inventory[uid]`. This is an old **StudWork** save, not an arbitrary legacy store.
 A rename is not a section-version bump. The seed represents already-owned copies; do not grant
@@ -220,33 +225,40 @@ new items with `paid:`/`paidcur:` tags (the grant API correctly refuses forged p
 
 <!-- recipe: item-renames -->
 ```lua
+--!nocheck
 -- src/server/ItemRenames.spec.luau (Items and Inventory enabled)
 local RS = game:GetService("ReplicatedStorage")
 local StudWork = require(RS.Framework)
 local Items = require(RS.Modules.Items.module)
 local Inventory = require(RS.Modules.Inventory.module)
-local Config = require(RS.Game.Config)
 
 describe("old inventory save", function()
 	it("renames ids without replacing copies or losing paid provenance", function()
 		local h = StudWork.test.harness({
 			modules = { Items, Inventory },
-			items = Config.items,
-			itemRenames = Config.itemRenames,
+			items = { { id = "pebble", name = "Pebble", rarity = "Common" } },
+			itemRenames = { old_pebble = "pebble" },
 		})
 		local copies = {}
 		for i, source in { "earned", "paid:Pack", "paidcur:Box", "earned" } do
 			local uid = "copy-" .. i
 			copies[uid] = {
-				uid = uid, itemId = if i == 4 then "retired_unknown" else "old_pebble",
-				acquiredAt = 123 + i, mutation = "Gold", meta = { note = "kept" }, source = source,
+				uid = uid,
+				itemId = if i == 4 then "retired_unknown" else "old_pebble",
+				acquiredAt = 123 + i,
+				mutation = "Gold",
+				meta = { note = "kept" },
+				source = source,
 			}
 		end
-		local p = h:addPlayer({ userId = 1, data = {
-			_framework = { schemaVersion = 2, _owners = {} },
-			_versions = { inventory = 1 },
-			inventory = { inventory = copies },
-		} })
+		local p = h:addPlayer({
+			userId = 1,
+			data = {
+				_framework = { schemaVersion = 2, _owners = {} },
+				_versions = { inventory = 1 },
+				inventory = { inventory = copies },
+			},
+		})
 		expect(p.loaded).toBe(true)
 		local function check()
 			for uid, old in copies do
@@ -274,9 +286,11 @@ end)
 
 No remove/add cycle or paid grant is involved. The assertions compare the complete copy (uid,
 acquisition time, mutation, metadata and paid source) before and after reload and persisted save;
-an unmapped retired id remains present. `harness({ itemRenames = Config.itemRenames })` is required:
-a Config field does not implicitly populate independently constructed harness options. The
-scaffold's `boot` helper forwards it; copied older helpers must add that field themselves.
+an unmapped retired id remains present. When testing the game's catalog instead of the minimal
+fixture, pass both `items = Config.items` and `itemRenames = Config.itemRenames`, and enable the
+modules that declare that catalog's namespaces (Economy and Companions for the default catalog).
+A Config field does not implicitly populate independently constructed harness options. The
+scaffold's `boot` helper forwards these fields; copied older helpers must add them themselves.
 
 ## Test Admin-gated console calls (v1.9.0)
 
@@ -288,14 +302,16 @@ caller. Default harness players are userdata Instances with `IsA("Player")`.
 `ok` describes authorization/handler execution, not an application success value: a handler that
 returns false produces `(true, false)`. An authorization denial produces `(false, "no_permission")`.
 
-Enable Admin and save the following as `src/server/ConsoleRoles.spec.luau`. Run
-`tools/test src/server/ConsoleRoles.spec.luau`. Admin installs the authorizer; the probe only
+Enable Admin and save the following as `src/server/ConsoleRoles.spec.luau`. Run `tools/format`
+before `tools/lint`, then `tools/test src/server/ConsoleRoles.spec.luau` (games repo: prefix the
+game folder). Admin installs the authorizer; the probe only
 registers commands, **never a second authorizer**. Explicit helper/moderator entries and a helper
 Studio fallback make the denial meaningful even with `isStudio = true`. The final test uses an
 injected offline GroupService failure to exercise unresolved live roles, with no real lookup.
 
 <!-- recipe: console-roles -->
 ```lua
+--!nocheck
 -- src/server/ConsoleRoles.spec.luau (Admin enabled)
 local RS = game:GetService("ReplicatedStorage")
 local StudWork = require(RS.Framework)
@@ -303,17 +319,30 @@ local Admin = require(RS.Modules.Admin.module)
 local function boot(options)
 	local Probe = StudWork.defineModule({ name = "Probe", version = "1.0.0", framework = "^1.3.0" })
 	local opts = {
-		modules = { Admin, Probe }, isStudio = true,
+		modules = { Admin, Probe },
+		isStudio = true,
 		config = { Admin = { studioRole = "helper" } },
-		serverConfig = { Admin = { users = { [1] = "owner", [2] = "admin", [3] = "helper", [4] = "moderator" } } },
-		servers = { Probe = { init = function(ctx)
-			ctx.console.register("inspect", function(player, word)
-				return if player == nil then "trusted" else tostring(player.UserId) .. ":" .. tostring(word)
-			end, nil, { adminOnly = true })
-			ctx.console.register("fine", function() return false, "handler_denied" end)
-		end } },
+		serverConfig = {
+			Admin = { users = { [1] = "owner", [2] = "admin", [3] = "helper", [4] = "moderator" } },
+		},
+		servers = {
+			Probe = {
+				init = function(ctx)
+					ctx.console.register("inspect", function(player, word)
+						return if player == nil
+							then "trusted"
+							else tostring(player.UserId) .. ":" .. tostring(word)
+					end, nil, { adminOnly = true })
+					ctx.console.register("fine", function()
+						return false, "handler_denied"
+					end)
+				end,
+			},
+		},
 	}
-	for k, v in options or {} do opts[k] = v end
+	for k, v in options or {} do
+		opts[k] = v
+	end
 	return StudWork.test.harness(opts)
 end
 
@@ -351,11 +380,17 @@ describe("public player console", function()
 		local calls = 0
 		local h = boot({
 			isStudio = false,
-			serverConfig = { Admin = { groups = { { groupId = 123, roles = { { minRank = 1, role = "admin" } } } } } },
-			services = { GroupService = { GetRolesInGroupAsync = function()
-				calls += 1
-				error("offline group lookup failed")
-			end } },
+			serverConfig = {
+				Admin = { groups = { { groupId = 123, roles = { { minRank = 1, role = "admin" } } } } },
+			},
+			services = {
+				GroupService = {
+					GetRolesInGroupAsync = function()
+						calls += 1
+						error("offline group lookup failed")
+					end,
+				},
+			},
 		})
 		local p = h:addPlayer({ userId = 8 })
 		local before = calls
@@ -367,6 +402,101 @@ describe("public player console", function()
 	end)
 end)
 ```
+
+## Replicated leaderboard presentation in Lune (v1.9.0)
+
+Enable `Leaderboards` (the default project already does). Save the complete spec below as
+`src/server/LeaderboardReplication.spec.luau`, run `tools/format`, `tools/lint`, then
+`tools/test src/server/LeaderboardReplication.spec.luau` (games repo: prefix the game folder).
+It uses real server submissions, store cadence, refresh and `h:state(player)`; no seeded rows,
+private framework data or guessed test loader is needed.
+
+In specs, ordinary `require` resolves the project's Rojo-mapped ModuleScripts, just like the
+other examples above. `require(RS.Modules.Leaderboards.client).api.read` is the pure reader table
+exported as `StudWork.use(Leaderboards).read` after client start. It accepts the complete state
+snapshot, not `extra` alone. `require(RS.UI.LeaderboardFormat)` loads only the pure UI formatter
+(`value` and `plan`), **not** the React-dependent `require(RS.UI)` root. These mapped paths work
+in core examples, games-repo and single-game layouts, without adding modules to the project.
+`h:use(Leaderboards)` is the **server** API; do not ask it for client readers.
+
+<!-- recipe: leaderboard-replication -->
+```lua
+--!nocheck
+-- src/server/LeaderboardReplication.spec.luau (Leaderboards enabled)
+local RS = game:GetService("ReplicatedStorage")
+local StudWork = require(RS.Framework)
+local Leaderboards = require(RS.Modules.Leaderboards.module)
+local read = require(RS.Modules.Leaderboards.client).api.read
+local Format = require(RS.UI.LeaderboardFormat)
+
+describe("server scores to client presentation", function()
+	it("preserves earliest ties and formats replicated centiseconds", function()
+		local h = StudWork.test.harness({
+			modules = { Leaderboards },
+			services = { UserService = StudWork.test.fakes.userService() },
+			config = {
+				Leaderboards = {
+					writeSeconds = 1,
+					refreshSeconds = 1,
+					boards = {
+						sprint = {
+							period = "allTime",
+							mode = "max",
+							order = "asc",
+							tieBreak = "earliest",
+							topN = 2,
+						},
+					},
+				},
+			},
+		})
+		local first = h:addPlayer({ userId = 99, name = "Earlier" })
+		local second = h:addPlayer({ userId = 1, name = "Later" })
+		local api = h:use(Leaderboards)
+		expect(api.submit(first, "sprint", 4523)).toBe(true)
+		h:tick(2) -- distinct server seconds: not the userId fallback for simultaneous finishes
+		expect(api.submit(second, "sprint", 4523)).toBe(true)
+		h:tick(4) -- flush pending scores and refresh the real in-memory store provider
+		expect(api.refresh("sprint")).toBe(true)
+		h:tick(1) -- flush framework replication
+		local raw = h:state(first)
+		expect(raw.loaded).toBe(true)
+		expect(read.ids(raw)).toEqual({ "sprint" })
+		local rows = read.rows(raw, "sprint")
+		expect(rows).toEqual(api.top("sprint").rows)
+		expect(#rows).toBe(2)
+		expect(rows[1].userId).toBe(99)
+		expect(rows[2].userId).toBe(1)
+		expect(rows[1].value).toBe(4523)
+		expect(rows[2].value).toBe(4523)
+		expect(read.entry(raw, "sprint").updatedAt).toBe(api.top("sprint").updatedAt)
+		local mine = read.mine(raw, "sprint")
+		expect(mine).toEqual({ value = 4523, rank = 1 })
+		local before = table.clone(rows)
+		local plan = Format.plan({
+			rows = rows,
+			format = "centiseconds",
+			selfUserId = first.UserId,
+			selfValue = mine.value,
+			selfRank = mine.rank,
+		})
+		expect(Format.value(rows[1].value, "centiseconds")).toBe("0:45.23")
+		expect(plan.rows[1].userId).toBe(99)
+		expect(plan.rows[2].userId).toBe(1)
+		expect(plan.rows[1].rank).toBe(1)
+		expect(plan.rows[2].rank).toBe(2)
+		expect(plan.rows[1].value).toBe("0:45.23")
+		expect(plan.rows[2].value).toBe("0:45.23")
+		expect(plan.rows[1].isSelf).toBe(true)
+		expect(plan.pinned).toBe(nil)
+		expect(read.rows(raw, "sprint")).toEqual(before)
+	end)
+end)
+```
+
+The UI plan proves text values, rank order and self-row selection without mutating replicated
+rows. It does not mount React or prove rendered pixels, layout, device input or live transport;
+those require Studio/device QA. No Studio is needed for this pure presentation path.
 
 ## Engine values in Lune config
 

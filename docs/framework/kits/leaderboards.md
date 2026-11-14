@@ -269,8 +269,14 @@ for order**: smaller on asc, larger on desc. It is not unconditionally math.max.
 
 `UI.Leaderboard`, `LeaderboardFormat.value` and existing client screen/surface format options
 gain `"centiseconds"`: 4523 displays `0:45.23`, 6000 displays `1:00.00`, 360000 displays
-`60:00.00`. Keep stored values in centiseconds without packing time into low digits. Public
-rows and the client's state readers stay unchanged. Ties are ordered by recorded server time,
+`60:00.00`. A complete [public Lune replication-to-presentation recipe](../testing.md#replicated-leaderboard-presentation-in-lune-v190)
+uses server `submit`, `h:state(player)`, the mapped client part's `.api.read` (the table exported
+as `StudWork.use(Leaderboards).read`) and `require(ReplicatedStorage.UI.LeaderboardFormat)`.
+`LeaderboardFormat.plan(props)` preserves row order and returns formatted `rows` and an optional
+`pinned` self row; it and `.value(value, format)` are pure and need neither React nor Studio.
+This verifies presentation data, not rendered pixels. Keep stored values in centiseconds without
+packing time into low digits. Public rows and the client's state readers stay unchanged.
+Ties are ordered by recorded server time,
 then userId. The live clock is integer Unix seconds: different finishes in the same second
 use userId, not centisecond chronology. Unequal skewed clocks sort by their recorded values
 and can reverse real chronology; skew does not automatically trigger the userId fallback.
